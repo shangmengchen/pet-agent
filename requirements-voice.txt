@@ -1,0 +1,4 @@
+-r requirements.txt
+sounddevice
+sherpa-onnx
+piper-tts

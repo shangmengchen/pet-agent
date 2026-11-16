@@ -1,0 +1,100 @@
+plugins: []   # 自定义插件模块，例如 [my_plugins.rknn_detector]
+
+llm:
+  backend: ollama
+  base_url: http://localhost:11434/v1
+  api_key: ollama
+  model: qwen2.5vl:3b
+  embedding_model: bge-m3   # 先执行 ollama pull bge-m3
+  timeout: 120
+  max_tokens: 200
+
+camera:
+  index: 0
+  width: 640
+  height: 480
+  jpeg_quality: 85
+
+log:
+  interval_seconds: 60
+  db_path: data/pet.db
+  snapshot_dir: data/snapshots   # 事件触发时保存的画面
+
+# 检测器：none 或 yolo。换成自己训练的权重只需改 weights。
+detector:
+  type: none
+  # type: yolo
+  # weights: yolov8n.pt        # 或 models/my_pet.pt
+  # conf: 0.4
+  # classes: [cat, dog, person]  # 不填则保留权重里的全部类别
+
+# 事件触发：检测到指定标签 -> 抓帧让 VLM 写日志
+watcher:
+  fps: 2
+  triggers: []
+  # triggers:
+  #   - name: 猫上桌
+  #     labels: [cat]                      # YOLO 先检测到猫
+  #     min_conf: 0.5
+  #     judge: 画面里的猫是否站在或趴在桌子上？只回答"是"或"否"，不要解释。
+  #     check_interval_seconds: 10         # 看到猫后，最少隔多久问一次大模型
+  #     cooldown_seconds: 120              # 记录一次后的冷却时间
+  #     say: [喵？谁让你上桌的！, 快下来，桌子不是你的地盘！]   # 随机选一句播报
+  #     prompt: 一只猫跳上了桌子，请记录它在做什么。
+  #   - name: 看到猫                        # 不写 judge：画面里有猫就直接记录
+  #     labels: [cat]
+  #     cooldown_seconds: 300
+
+# 语音输出。不写 tts 则不出声。播报在对话中排队，免打扰时段内丢弃。
+voice:
+  quiet_hours: "23:00-07:00"
+  tts:
+    type: print                  # 先打印调试；装好 piper 后改成下面两行
+    # type: piper
+    # model: models/tts/zh_CN-huayan-medium.onnx
+
+  # 语音对话（需要 requirements-voice.txt 和 models/ 下的模型）。启用前先把 tts 换成 piper，否则听不到回复。
+  enabled: false
+  session_timeout_seconds: 20      # 会话中这么久没人说话就结束，并把对话摘要写入长期记忆
+  wake_reply: [我在！, 喵？]        # 被唤醒后随机回一句，不要可删
+  # mic_device: null               # 默认麦克风；多设备时填设备序号或名字
+  # stt:
+  #   type: sherpa_sensevoice
+  #   model: models/stt/sense-voice/model.int8.onnx
+  #   tokens: models/stt/sense-voice/tokens.txt
+  # vad:
+  #   model: models/vad/silero_vad.onnx
+  #   min_silence_seconds: 0.6
+  # wakeword:
+  #   type: sherpa_kws             # 调试语音识别时可用 type: always（不需要唤醒词）
+  #   tokens: models/kws/tokens.txt
+  #   encoder: models/kws/encoder.onnx
+  #   decoder: models/kws/decoder.onnx
+  #   joiner: models/kws/joiner.onnx
+  #   keywords_file: models/kws/keywords.txt   # 内容是转成拼音 token 的唤醒词
+
+# 上下文来源，按顺序注入 system prompt。可增删、可写插件。
+context:
+  - type: files               # 世界观 + 知识库
+    always_dir: knowledge/world
+    docs_dir: knowledge/docs
+    db_path: data/knowledge.db
+    top_k: 3
+    min_score: 0.35
+  - type: vector_memory       # 长期记忆
+    db_path: data/memory.db
+    top_k: 3
+    min_score: 0.35
+
+agent:
+  short_term_turns: 6
+  max_tool_rounds: 3
+  tools: []                   # 例如 [{type: get_time}]，需要模型支持 tool calling
+
+persona:
+  name: 小团子
+  system_prompt: |
+    你是一只住在主人家里的小宠物，名叫小团子。你通过摄像头观察家里，
+    用可爱、简短的中文第一人称说话。只描述画面里真实看到的内容，
+    看不清就直说看不清，不要编造。
+  log_prompt: 请用一到两句话记录你现在看到的画面。
