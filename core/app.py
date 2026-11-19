@@ -36,6 +36,9 @@ class Pet:
             agent_tools,
             max_tool_rounds=agent_cfg.get("max_tool_rounds", 3),
             short_term_turns=agent_cfg.get("short_term_turns", 6),
+            persona_cfg=config.get("persona", {}),
+            memory=self.memory,
+            summarize_every=agent_cfg.get("summarize_every", 10),
         )
         self._camera: Camera | None = None
 
