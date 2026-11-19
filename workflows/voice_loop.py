@@ -7,6 +7,7 @@ from core.app import Pet
 from core.audio import Microphone
 from core.registry import create
 from core.vad import Segmenter
+from core.vision import encode_jpeg
 
 
 def _summarize(pet: Pet) -> None:
@@ -70,10 +71,22 @@ def run(pet: Pet, stop: threading.Event) -> None:
                     continue
                 print(f"[{datetime.now():%H:%M:%S}] 你> {text}", flush=True)
                 try:
-                    reply = pet.agent.chat(text)
+                    camera = pet.camera
+                    frame = camera.read()
+                    image = encode_jpeg(frame, camera.quality)
+                    print(
+                        f"[voice] 当前摄像头画面已附加 ({frame.shape[1]}x{frame.shape[0]}, {len(image)} bytes)",
+                        flush=True,
+                    )
                 except Exception as e:
-                    print(f"[voice] 对话失败: {e}", flush=True)
-                    continue
+                    print(f"[voice] 摄像头读取失败: {e}", flush=True)
+                    reply = "我现在没能读取摄像头画面，请检查摄像头。"
+                else:
+                    try:
+                        reply = pet.agent.chat(text, image=image)
+                    except Exception as e:
+                        print(f"[voice] 对话失败: {e}", flush=True)
+                        continue
                 print(f"[{datetime.now():%H:%M:%S}] {name}> {reply}", flush=True)
                 speaker.say(reply, urgent=True)
                 mic.flush()

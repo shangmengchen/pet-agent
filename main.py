@@ -3,6 +3,8 @@ import threading
 
 from core.app import Pet
 from core.config import load_config
+from core.registry import create
+from core.speaker import Speaker
 from workflows import log_loop, motion_watcher, voice_loop
 
 
@@ -25,9 +27,12 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="只生成一条日志后退出")
     parser.add_argument("--chat", action="store_true", help="控制台文字对话（不开摄像头）")
     parser.add_argument("--say", metavar="文本", help="用 TTS 播报一句话后退出")
+    parser.add_argument("--ui", action="store_true", help="打开宠物窗口，并启动常驻任务")
     args = parser.parse_args()
 
     pet = Pet(load_config(args.config))
+    if args.ui and not pet.speaker:
+        pet.speaker = Speaker(create("tts", {"type": "print"}), None, pet.conversation_active)
     stop = threading.Event()
     threads: list[threading.Thread] = []
     try:
@@ -51,6 +56,11 @@ def main() -> None:
             threads.append(threading.Thread(target=voice_loop.run, args=(pet, stop), daemon=True))
         for t in threads:
             t.start()
+        if args.ui:
+            from ui.pet_window import PetWindow
+
+            PetWindow(pet, stop.set, pet.config.get("ui")).run()
+            return
         while not stop.wait(1):
             pass
     except KeyboardInterrupt:

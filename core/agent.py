@@ -35,7 +35,7 @@ _IDLE_DRIFT: dict[str, str] = {
     "兴奋": "开心",
     "开心": "平静",
     "好奇": "平静",
-    "撒娇": "无��",
+    "撒娇": "无聊",
     "平静": "无聊",
     "无聊": "困",
     "困":   "困",
@@ -49,22 +49,28 @@ class MoodState:
     mood: str = "平静"
     interaction_count: int = 0
     last_active: float = field(default_factory=time.time)
+    drifted_steps: int = 0
 
     def after_interaction(self) -> None:
         self.interaction_count += 1
         self.last_active = time.time()
+        self.drifted_steps = 0
         self.mood = _AFTER_CHAT.get(self.mood, self.mood)
 
     def idle_drift(self) -> None:
         """根据空闲时长，让情绪自然下滑，最多漂移 3 档。"""
         elapsed = time.time() - self.last_active
-        steps = min(int(elapsed // _IDLE_STEP_SECONDS), 3)
-        for _ in range(steps):
+        target_steps = min(int(elapsed // _IDLE_STEP_SECONDS), 3)
+        new_steps = max(0, target_steps - self.drifted_steps)
+        for _ in range(new_steps):
             self.mood = _IDLE_DRIFT.get(self.mood, self.mood)
+        self.drifted_steps = max(self.drifted_steps, target_steps)
 
     def set(self, mood: str) -> bool:
         if mood in MOODS:
             self.mood = mood
+            self.last_active = time.time()
+            self.drifted_steps = 0
             return True
         return False
 
@@ -96,7 +102,7 @@ class PersonaConfig:
         if self.speaking_style:
             parts.append(f"说话风格：{self.speaking_style}。")
         if self.relationship_title != "主人":
-            parts.append(f"称呼主人为"{self.relationship_title}"。")
+            parts.append(f'称呼主人为"{self.relationship_title}"。')
 
         # 注入当前情绪
         mood.idle_drift()
@@ -112,7 +118,7 @@ class PersonaConfig:
 _SUMMARY_PROMPT = (
     "请以{name}的第一人称，用两到三句话总结刚才这段对话里值得记住的事情，"
     "比如{title}说了什么、发生了什么有趣的事、{name}学到了什么。"
-    "语气和{name}平时一样，不要写"总结"二字。"
+    '语气和{name}平时一样，不要写"总结"二字。'
 )
 
 
@@ -177,12 +183,26 @@ class Agent:
         ]
         return self._run(attach_image(messages, jpeg))
 
-    def chat(self, user_text: str) -> str:
+    def chat(self, user_text: str, image: bytes | None = None) -> str:
+        system = self.build_system(user_text)
+        if image is not None:
+            system += (
+                "\n\n本轮提问附有刚拍摄的摄像头画面。回答关于眼前场景的问题时，以画面为准，"
+                "每个事实都必须能从当前画面直接确认，不能根据常识补全。人物动作、头发长度、"
+                "衣物或物体颜色等细节，只有在主体清晰且画面足够近时才回答；否则明确说看不清。"
+                "旧记忆和以前助手的回答都不是视觉证据；如果画面与它们冲突，以当前画面为准。"
+                "用户质疑或纠正时，先承认可能看错并重新检查画面，不能重复未经画面确认的旧答案。"
+            )
+        history = self.history
+        if image is not None:
+            history = [m for m in self.history if m["role"] == "user"]
         messages = [
-            {"role": "system", "content": self.build_system(user_text)},
-            *self.history,
+            {"role": "system", "content": system},
+            *history,
             {"role": "user", "content": user_text},
         ]
+        if image is not None:
+            messages = attach_image(messages, image)
         reply = self._run(messages)
         self.history.append({"role": "user", "content": user_text})
         self.history.append({"role": "assistant", "content": reply})

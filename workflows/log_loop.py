@@ -16,6 +16,8 @@ def run(pet: Pet, stop: threading.Event, once: bool = False) -> None:
             print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
         except Exception as e:
             print(f"[{datetime.now():%H:%M:%S}] 日志失败: {e}", flush=True)
+            if once:
+                raise
         if once:
             return
         stop.wait(interval)

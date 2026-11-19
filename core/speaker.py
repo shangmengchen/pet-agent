@@ -1,6 +1,7 @@
 import queue
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, time as dtime
 
 from core.base import TTS
@@ -26,6 +27,8 @@ class Speaker:
         self.quiet = _parse_hours(quiet_hours)
         self.conversation_active = conversation_active or threading.Event()
         self.speaking = threading.Event()
+        # 回调签名 (event, text, duration)；event 为 start / audio / end，duration 仅 audio 事件有意义
+        self.listeners: list[Callable[[str, str, float], None]] = []
         self._play_lock = threading.Lock()
         self._queue: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -45,15 +48,25 @@ class Speaker:
         else:
             self._queue.put(text)
 
+    def _emit(self, event: str, text: str, duration: float = 0.0) -> None:
+        for listener in self.listeners:
+            try:
+                listener(event, text, duration)
+            except Exception as e:
+                print(f"[speaker] 监听回调失败: {e}", flush=True)
+
     def _play(self, text: str) -> None:
         with self._play_lock:
             self.speaking.set()
+            self.tts.on_audio_start = lambda duration: self._emit("audio", text, duration)
+            self._emit("start", text)
             try:
                 self.tts.speak(text)
             except Exception as e:
                 print(f"[speaker] 播放失败: {e}", flush=True)
             finally:
                 self.speaking.clear()
+                self._emit("end", text)
 
     def _worker(self) -> None:
         while True:

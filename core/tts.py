@@ -35,15 +35,29 @@ class PiperTTS(TTS):
         import sounddevice as sd
 
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "out.wav"
+            tmp_path = Path(tmp)
+            out = tmp_path / "out.wav"
+            text_file = tmp_path / "input.txt"
+            text_file.write_text(text, encoding="utf-8")
             subprocess.run(
-                [sys.executable, "-m", "piper", "--model", self.model, "--output_file", str(out)],
-                input=text.encode("utf-8"),
+                [
+                    sys.executable,
+                    "-m",
+                    "piper",
+                    "--model",
+                    self.model,
+                    "--input_file",
+                    str(text_file),
+                    "--output_file",
+                    str(out),
+                ],
                 check=True,
                 capture_output=True,
             )
             with wave.open(str(out), "rb") as w:
                 rate = w.getframerate()
                 pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        if self.on_audio_start:
+            self.on_audio_start(len(pcm) / rate)
         sd.play(pcm, rate, device=self.device)
         sd.wait()

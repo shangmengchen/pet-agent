@@ -22,56 +22,52 @@ log:
 
 # 检测器：none 或 yolo。换成自己训练的权重只需改 weights。
 detector:
-  type: none
-  # type: yolo
-  # weights: yolov8n.pt        # 或 models/my_pet.pt
-  # conf: 0.4
-  # classes: [cat, dog, person]  # 不填则保留权重里的全部类别
+  type: yolo
+  weights: models/yolo/yolov8n.pt
+  conf: 0.25
+  classes: [cat]
 
 # 事件触发：检测到指定标签 -> 抓帧让 VLM 写日志
 watcher:
   fps: 2
-  triggers: []
-  # triggers:
-  #   - name: 猫上桌
-  #     labels: [cat]                      # YOLO 先检测到猫
-  #     min_conf: 0.5
-  #     judge: 画面里的猫是否站在或趴在桌子上？只回答"是"或"否"，不要解释。
-  #     check_interval_seconds: 10         # 看到猫后，最少隔多久问一次大模型
-  #     cooldown_seconds: 120              # 记录一次后的冷却时间
-  #     say: [喵？谁让你上桌的！, 快下来，桌子不是你的地盘！]   # 随机选一句播报
-  #     prompt: 一只猫跳上了桌子，请记录它在做什么。
-  #   - name: 看到猫                        # 不写 judge：画面里有猫就直接记录
-  #     labels: [cat]
-  #     cooldown_seconds: 300
+  triggers:
+    - name: 猫上桌
+      labels: [cat]
+      min_conf: 0.35
+      judge: >
+        请只根据当前画面判断猫是否有身体部分站在、趴在或踩在桌面上。
+        只有能清楚确认猫在桌面上才回答“是”；看不清或不确定时回答“否”。只回答是或否。
+      check_interval_seconds: 10
+      cooldown_seconds: 120
+      say: ["喵？你怎么跑到桌上啦？快下来！", "桌子可不是猫爬架，下来玩吧。"]
+      prompt: 画面中检测到猫，请简短记录它的位置和正在做的事；只写画面能确认的内容。
 
 # 语音输出。不写 tts 则不出声。播报在对话中排队，免打扰时段内丢弃。
 voice:
-  quiet_hours: "23:00-07:00"
+  quiet_hours: null
   tts:
-    type: print                  # 先打印调试；装好 piper 后改成下面两行
-    # type: piper
-    # model: models/tts/zh_CN-huayan-medium.onnx
+    type: piper
+    model: models/tts/zh_CN-huayan-medium.onnx
 
-  # 语音对话（需要 requirements-voice.txt 和 models/ 下的模型）。启用前先把 tts 换成 piper，否则听不到回复。
-  enabled: false
+  # 语音对话：需要 requirements-voice.txt 和 models/ 下的模型；当前已启用。
+  enabled: true
   session_timeout_seconds: 20      # 会话中这么久没人说话就结束，并把对话摘要写入长期记忆
   wake_reply: [我在！, 喵？]        # 被唤醒后随机回一句，不要可删
   # mic_device: null               # 默认麦克风；多设备时填设备序号或名字
-  # stt:
-  #   type: sherpa_sensevoice
-  #   model: models/stt/sense-voice/model.int8.onnx
-  #   tokens: models/stt/sense-voice/tokens.txt
-  # vad:
-  #   model: models/vad/silero_vad.onnx
-  #   min_silence_seconds: 0.6
-  # wakeword:
-  #   type: sherpa_kws             # 调试语音识别时可用 type: always（不需要唤醒词）
-  #   tokens: models/kws/tokens.txt
-  #   encoder: models/kws/encoder.onnx
-  #   decoder: models/kws/decoder.onnx
-  #   joiner: models/kws/joiner.onnx
-  #   keywords_file: models/kws/keywords.txt   # 内容是转成拼音 token 的唤醒词
+  stt:
+    type: sherpa_sensevoice
+    model: models/stt/sense-voice/model.int8.onnx
+    tokens: models/stt/sense-voice/tokens.txt
+  vad:
+    model: models/vad/silero_vad.onnx
+    min_silence_seconds: 0.6
+  wakeword:
+    type: sherpa_kws
+    tokens: models/kws/tokens.txt
+    encoder: models/kws/encoder.onnx
+    decoder: models/kws/decoder.onnx
+    joiner: models/kws/joiner.onnx
+    keywords_file: config/keywords.txt
 
 # 上下文来源，按顺序注入 system prompt。可增删、可写插件。
 context:

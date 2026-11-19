@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,6 +34,9 @@ class Memory(ContextProvider):
 
 
 class TTS(ABC):
+    # 实现方在音频开始播放的瞬间调用，参数是音频时长（秒），供 UI 对齐文字
+    on_audio_start: Callable[[float], None] | None = None
+
     @abstractmethod
     def speak(self, text: str) -> None:
         """阻塞到播放结束。"""
