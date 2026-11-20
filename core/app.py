@@ -28,7 +28,8 @@ class Pet:
         self.memory: Memory | None = next((p for p in providers if isinstance(p, Memory)), None)
 
         agent_cfg = config.get("agent", {})
-        agent_tools = [create("tool", c) for c in agent_cfg.get("tools", [])]
+        # 传入 pet=self，让 look 等需要访问摄像头/检测器的工具能拿到 Pet 实例
+        agent_tools = [create("tool", c, pet=self) for c in agent_cfg.get("tools", [])]
         self.agent = Agent(
             self.llm,
             config["persona"]["system_prompt"],
