@@ -90,7 +90,11 @@ agent:
   short_term_turns: 6
   max_tool_rounds: 3
   summarize_every: 10         # 每 N 轮对话自动把聊天要点写入长期记忆，0 表示关闭
-  tools: []                   # 例如 [{type: get_time}]，需要模型支持 tool calling
+  tools: []
+  # 可用工具示例（需要模型支持 tool calling）：
+  # tools:
+  #   - type: get_time          # 告诉模型当前时间
+  #   - type: look              # 让模型主动查看摄像头画面（含 YOLO 前哨）
 
 persona:
   name: 小团子
