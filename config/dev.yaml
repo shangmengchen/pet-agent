@@ -94,7 +94,12 @@ agent:
   # 可用工具示例（需要模型支持 tool calling）：
   # tools:
   #   - type: get_time          # 告诉模型当前时间
-  #   - type: look              # 让模型主动查看摄像头画面（含 YOLO 前哨）
+  #   - type: look              # 让模型主动查看摄像头画面
+  #     detector:               # 给 look 配独立检测器：每次看都跑 YOLO，不受全局 detector 影响
+  #       type: yolo
+  #       weights: yolov8n.pt
+  #       conf: 0.4
+  #       # classes: [cat, dog, person]   # 不填则保留权重里的全部类别
 
 persona:
   name: 小团子
