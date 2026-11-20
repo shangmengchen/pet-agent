@@ -1,6 +1,6 @@
 # 边缘宠物 Agent：需求、进度与方案
 
-> 最后更新：2026-11-16。代码在本目录。**所有代码目前都还没有运行验证过**，见"三、当前进度"。
+> 最后更新：2026-11-20。代码在本目录。**所有代码目前都还没有运行验证过**，见"三、当前进度"。
 
 ## 一、需求
 
@@ -49,10 +49,13 @@
 | `core/detectors.py` | `none`、`yolo`（可填自己的权重） | 已写 |
 | `core/knowledge.py` | `files`：`always_dir` 整段注入世界观，`docs_dir` 切块后按相似度检索 | 已写 |
 | `core/memory.py`、`core/vectorstore.py` | 日志表和长期记忆（SQLite + numpy 余弦相似度，向量来自 bge-m3） | 已写 |
-| `core/agent.py` | 拼 system prompt、短期对话、工具调用循环 | 已写 |
-| `core/tts.py` | `print`（只打印）、`piper`（本地合成并播放） | 已写 |
+| `core/agent.py` | 拼 system prompt、短期对话、Reactor 多轮推理循环、MCP 工具展开 | 已写 |
+| `core/tts.py` | `print`（只打印）、`piper`（本地合成并播放）、`cosyvoice`（高质量本地 TTS） | 已写 |
 | `core/speaker.py` | 播报队列、对话中暂停、免打扰时段 | 已写 |
 | `core/app.py` | `Pet`：按配置装配所有组件，`save_snapshot`、`write_log`、`announce` | 已写 |
+| `core/mcp.py` | MCP 工具客户端：stdio / SSE 两种传输，动态加载工具列表 | 已写 |
+| `core/vision_agent.py` | 视觉子 Agent 和 `VisionAgentTool`：独立 Reactor 循环，主 Agent 通过 tool call 调用 | 已写 |
+| `core/tools.py` | `get_time`、`look`（YOLO + VLM 单次查看） | 已写 |
 | `workflows/log_loop.py` | 定时日志 | 已写 |
 | `workflows/motion_watcher.py` | YOLO 触发、大模型判断、播报、存图、写日志 | 已写 |
 | `main.py` | 入口，参数 `--once`、`--chat`、`--say` | 已写 |
@@ -80,11 +83,17 @@
 - 文字对话：人设、世界观、知识库检索、长期记忆、短期记忆。
 - 定时日志：每 60 秒抓一帧，大模型按人设写一两句，存日志表和长期记忆。
 - 猫上桌流水线：YOLO 检测到猫 -> 每 10 秒最多问一次大模型 -> 回答"是"且上一次不是"是" -> 播报、存图、写日志，冷却 120 秒。
-- 语音输出：`print` 和 `piper` 两种 TTS，播报排队，免打扰时段丢弃播报。
-
+- 语音输出：`print`、`piper`、`cosyvoice` 三种 TTS，播报排队，免打扰时段丢弃播报。
 - 语音输入：麦克风读取、VAD、STT、唤醒词、语音对话主循环（`voice.enabled: true` 才启动）。会话超时后，把本次对话总结成一两句写入长期记忆。
 - 对话优先：会话期间定时日志暂停。猫上桌的判断不暂停，播报会进队列，聊完再播。
 - 半双工：宠物说话时丢弃麦克风音频。
+- 情绪系统：7 种情绪（开心/兴奋/好奇/平静/无聊/撒娇/困），聊天后自然过渡，长时间空闲向低能量漂移，可外部设置。
+- 可配置性格：`persona` 新增 `traits`、`speaking_style`、`relationship_title`，动态拼入 system prompt。
+- 对话摘要：每 N 轮自动让模型以宠物视角把对话要点写进长期记忆。
+- Reactor 多轮推理：Agent 内部 tool-calling 循环支持最多 `max_reactor_rounds` 轮，模型自主决定是否继续调用工具，直到无工具调用为止。
+- 主动视觉工具（`look`）：模型在对话中自主决定是否查看摄像头，调用 YOLO 检测后把结果和图像一并交给 VLM 回答。
+- 视觉子 Agent（`vision_agent`）：独立的视觉推理 Agent，有自己的 Reactor 循环和视觉专属系统提示，主 Agent 通过 tool call 调用；适合多步视觉任务。
+- MCP 工具支持：通过 `mcp_server` 接入任意 MCP 兼容工具，支持 stdio（子进程）和 SSE（HTTP）两种传输模式，启动时动态加载工具列表。
 
 ### 还没做
 - 下载 `bge-m3` 与 `qwen2.5vl:3b` 并完成 `--once` 视觉日志验证。
@@ -100,6 +109,191 @@
 - 唤醒词模型的关键词文件（`keywords_file`）必须先用 sherpa-onnx 的工具把中文转成拼音 token，这一步没有自动化。
 - `wakeword: always` 在会话超时后会立刻重新开始会话，所以排队的播报基本放不出来。它只适合调试语音识别。
 - 对话摘要依赖 `pet.llm.chat` 和长期记忆；没有配置记忆组件时会跳过。
+- MCP stdio 模式假设 server 进程在握手阶段内启动完成（默认超时 30 秒）；慢启动的 server（如首次 `npx` 下载）可能需要调大 `timeout`。
+- `vision_agent` 工具里的 `VisionAgent` 是懒加载（第一次调用时创建），第一次对话涉及视觉任务时会有额外延迟。
+- Reactor 循环的 `[reactor]` 日志打印在终端，日志量较大时建议用 `--chat` 模式单独测试。
+
+## 八、技术细节（2026-11-20 新增）
+
+本节记录 2026-11-20 新增功能的技术实现，供后续维护参考。
+
+### 1. 情绪系统与可配置性格（`core/agent.py`）
+
+**MoodState（情绪状态机）**
+
+7 种情绪：`开心 / 兴奋 / 好奇 / 平静 / 无聊 / 撒娇 / 困`，每种带 `energy` 权重（0.1–1.0）和自然语言描述。两张转移表驱动情绪变化：
+
+- `_AFTER_CHAT`：每次聊天后调用 `after_interaction()`，情绪向活跃方向过渡（如 `无聊 → 开心`）。
+- `_IDLE_DRIFT`：每 30 分钟无互动调用 `idle_drift()`，向低能量方向漂移（如 `兴奋 → 开心 → 平静 → 无聊 → 困`），最多漂 3 档。
+
+外部组件（如 `motion_watcher`）可调用 `agent.set_mood("兴奋")` 直接设置情绪。
+
+**PersonaConfig（性格配置）**
+
+从 `config/dev.yaml` 的 `persona` 块读取。除原有 `name` / `system_prompt` / `log_prompt` 外，新增三个可选字段：
+
+| 字段 | 作用 |
+|------|------|
+| `traits` | 性格词列表，如 `[活泼, 好奇, 有点腹黑]`，拼入 system prompt |
+| `speaking_style` | 语气风格，如 `喜欢用省略号，偶尔撒娇`，拼入 system prompt |
+| `relationship_title` | 称呼主人的词，默认"主人" |
+
+每次 `chat()` 调用前，`PersonaConfig.render(mood)` 动态拼出完整 system prompt，包含基础人设、性格特征、当前情绪描述。情绪描述不直接写给模型（如"你现在兴奋"），而是以自然语言描述行为状态（如"心情很好，活蹦乱跳的，请让这种情绪自然地体现在回复里"）。
+
+**对话摘要写入长期记忆**
+
+`Agent` 新增 `summarize_every` 参数（默认 10 轮）。每 N 轮 `chat()` 调用后，自动把 `history` 里的对话文本发给 LLM，让它以宠物第一人称写 2–3 句摘要，写入 `VectorMemory`。下次对话涉及相关话题时，摘要会被语义检索召回注入 system prompt，实现跨重启的"长期记忆"。
+
+---
+
+### 2. Reactor 多轮推理（`core/agent.py`）
+
+原有 `_run()` 是单次 tool-calling 循环（最多 `max_tool_rounds` 轮）。新版重写为完整的 **ReAct（Reason + Act）** 模式：
+
+```
+用户输入
+  └─→ build_system + 对话历史
+      └─→ LLM: 返回 tool_calls 或最终回复
+          ├─ 有 tool_calls → 执行所有工具 → 追加 tool results → 继续下一轮
+          └─ 无 tool_calls → 返回给用户（最终回复）
+              （超出 max_reactor_rounds 轮 → llm.chat 收尾）
+```
+
+关键设计：
+
+- **模型自主决定何时停止**：只要模型返回的消息没有 `tool_calls`，就认为推理完成，不强制跑满轮次。
+- **轮次上限**：`max_reactor_rounds`（默认 8），防止工具调用链无限循环。超出后调用一次无工具的 `llm.chat` 让模型基于已有上下文做最终总结。
+- **工具为空时短路**：没有任何工具时直接走 `llm.chat`，避免无意义的完整循环。
+- **调试日志**：每轮工具调用打印 `[reactor] round=N tool=X -> 结果前80字符`，便于追踪推理链路。
+
+新增 `max_reactor_rounds` 参数通过 `app.py` 从 `agent.max_reactor_rounds` 配置读取，默认 8。
+
+---
+
+### 3. MCP 工具支持（`core/mcp.py`）
+
+MCP（Model Context Protocol）是 Anthropic 推出的开放工具协议，允许 LLM 通过标准接口调用外部工具服务。接入后可扩展 Filesystem、Web Search、Database、Calendar 等数百个现成 server，无需修改业务代码。
+
+**两种传输模式**
+
+| 模式 | 实现类 | 适用场景 |
+|------|------|------|
+| stdio | `_StdioTransport` | 本地子进程，如 `npx @modelcontextprotocol/server-filesystem` |
+| SSE | `_SSETransport` | 远端 HTTP 服务，如云端 MCP server |
+
+**初始化流程**
+
+1. 启动传输层（subprocess 或 HTTP client）
+2. 发送 `initialize` 握手（声明 `protocolVersion: 2024-11-05`）
+3. 调用 `tools/list` 获取该 server 暴露的所有工具定义
+4. 每个工具包装成 `_MCPToolWrapper`（实现 `Tool.schema()` 和 `Tool.run()`）
+5. 注册进 `MCPServer.tools` 列表
+
+**在 Agent 中展开**
+
+`MCPServer` 本身不是单个 `Tool`，而是工具工厂。`Agent.__init__` 识别到 `MCPServer` 实例时，自动把它展开为多个 `_MCPToolWrapper` 加入 `self.tools`，对 Reactor 循环透明。
+
+**工具调用协议**
+
+```
+_MCPToolWrapper.run(**kwargs)
+  → transport.call("tools/call", {"name": self.name, "arguments": kwargs})
+  → 解析 result.content[].text 拼成字符串返回
+```
+
+**配置示例**（`config/dev.yaml`）
+
+```yaml
+agent:
+  tools:
+    - type: mcp_server
+      name: filesystem
+      command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+    - type: mcp_server
+      name: brave_search
+      url: http://localhost:3001/sse
+      headers:
+        Authorization: "Bearer <token>"
+```
+
+---
+
+### 4. 视觉子 Agent（`core/vision_agent.py`）
+
+**设计动机**
+
+主 Agent 的 `observe()` 方法是单次 VLM 调用，适合"描述画面"这类简单任务。对于需要多步推理的视觉任务（如"追踪猫在桌上待了多久"、"对比两帧画面的变化"、"反复拍直到看清楚"），需要独立的推理循环。
+
+**VisionAgent**
+
+独立的视觉推理 agent，不带宠物人设，专注客观分析：
+
+- 系统提示：强调"只描述真实观察到的内容，不推测画面外的事"，不用宠物语气。
+- 唯一工具：`snapshot(question?)`，每次调用拍一帧，先跑 YOLO 检测，再把检测结果 + 图像 + 问题发给 VLM，返回分析文本。
+- Reactor 循环：最多 `max_rounds`（默认 4）轮，模型可以多次调用 `snapshot` 才给出最终结论。
+
+**VisionAgentTool（主 Agent 的入口）**
+
+注册为 `type: vision_agent`，主 Agent 通过 tool calling 调用：
+
+```
+主 Agent Reactor 循环
+  └─→ tool_call: vision_agent(task="判断桌上有没有猫")
+      └─→ VisionAgent.run(task)
+          └─→ 子 Reactor 循环（最多4轮）
+              └─→ snapshot() → YOLO + VLM（无人设）
+              └─→ 返回分析结果
+  └─→ 主 Agent 拿到结果，组织成宠物语气回复
+```
+
+**两个 Agent 的职责对比**
+
+| 维度 | 主 Agent | 视觉子 Agent |
+|------|------|------|
+| 人设 | 有（小团子，可配置性格） | 无（客观分析） |
+| 触发 | 用户语音/文字 | 主 Agent tool call |
+| 写记忆 | ✅ 对话摘要写入 VectorMemory | ❌ 结果交给主 Agent |
+| Reactor | 最多 `max_reactor_rounds`（默认 8）| 最多 `max_rounds`（默认 4）|
+| 检测器 | 全局 `detector` 配置 | 独立 `detector` 配置（可与全局不同） |
+
+**与现有流水线的关系**
+
+- `motion_watcher` 的 `_judge()` 仍然直接调用 `llm.chat_vision()`（单次、无人设），不走视觉子 Agent，适合"是/否"判断场景。
+- 对话中的 `look` 工具也是单次调用，适合即时查看。
+- `vision_agent` 适合主 Agent 在对话中发起的复杂多步视觉任务。
+
+---
+
+### 5. TTS 自然度改进（`core/tts.py`）
+
+**PiperTTS 新增韵律参数**
+
+| 参数 | 默认值 | 作用 |
+|------|------|------|
+| `length_scale` | 1.05 | 语速（<1 更快，>1 更慢），略慢可增加停顿感 |
+| `noise_scale` | 0.667 | 语调起伏量，越大音调变化越丰富 |
+| `noise_w` | 0.8 | 音素时长随机性，模拟自然的节奏不均匀感 |
+| `sentence_pause` | 0.12 | 句末静音时长（秒），模拟说完一句话的气口 |
+
+**新增 CosyVoiceTTS**
+
+[CosyVoice2](https://github.com/FunAudioLLM/CosyVoice) 是阿里开源的高质量 TTS 模型，本地运行，韵律自然度远高于 Piper。接入方式是 HTTP 客户端调用本地 FastAPI 服务：
+
+```
+本地启动 CosyVoice2 服务（python runtime/python/fastapi/server.py --port 50000）
+↓
+CosyVoiceTTS.speak(text)
+  → POST /inference_sft（预置音色）
+  → 或 POST /inference_zero_shot（零样本克隆，提供参考音频）
+  → 解析返回的 WAV 字节流
+  → sounddevice 播放
+```
+
+零样本克隆功能（`ref_audio` + `ref_text` 配置）可提供一段目标声音的音频，让合成结果的音色、语调接近参考录音，是实现"带口音"声音的本地可行方案。
+
+**口语化说话风格（`knowledge/world/world.md`）**
+
+在世界观文件里加入说话习惯描述，让 LLM 输出短句和口语语气词（嗯/哎/呀/呢/嘛），配合 TTS 的韵律参数，共同改善听感。这是"更像人"的关键：TTS 的参数只影响韵律，真正的节奏感来自模型输出里有没有自然停顿点（语气词、短句）。
 
 ## 四、实施计划
 

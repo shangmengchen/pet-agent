@@ -25,13 +25,13 @@ class Look(Tool):
     """
 
     name = "look"
-    description = "用摄像头看一眼当前画面，可以附带一个想确认的问题"
+    description = "用摄像头看一眼当前画面，先用 YOLO 检测画面里的目标，再用视觉大模型回答问题"
     parameters = {
         "type": "object",
         "properties": {
             "question": {
                 "type": "string",
-                "description": "想从画面里确认什么，例如"桌上有没有东西"，可以不填",
+                "description": "想从画面里确认什么，例如：桌上有没有东西，可以不填",
             }
         },
     }

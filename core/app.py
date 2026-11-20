@@ -1,4 +1,5 @@
 from core import detectors, knowledge, memory, stt, tools, tts, wakeword  # noqa: F401  导入即注册内置组件
+from core import mcp, vision_agent  # noqa: F401  注册 mcp_server 和 vision_agent 工具
 import re
 import threading
 from datetime import datetime
@@ -40,7 +41,21 @@ class Pet:
             persona_cfg=config.get("persona", {}),
             memory=self.memory,
             summarize_every=agent_cfg.get("summarize_every", 10),
+            max_reactor_rounds=agent_cfg.get("max_reactor_rounds", 8),
+            on_speak=self._on_speak_cb,
         )
+        self._speak_callbacks: list = []
+
+    def register_speak_callback(self, cb) -> None:
+        """注册 Agent 说话时的回调，cb(text: str, mood: str)。"""
+        self._speak_callbacks.append(cb)
+
+    def _on_speak_cb(self, text: str, mood: str) -> None:
+        for cb in self._speak_callbacks:
+            try:
+                cb(text, mood)
+            except Exception as e:
+                print(f"[app] speak callback 出错: {e}", flush=True)
         self._camera: Camera | None = None
 
         voice_cfg = config.get("voice", {})
