@@ -84,18 +84,36 @@ context:
 
 agent:
   short_term_turns: 6
-  max_tool_rounds: 3
-  summarize_every: 10         # 每 N 轮对话自动把聊天要点写入长期记忆，0 表示关闭
+  max_tool_rounds: 3        # 兼容参数，实际由 max_reactor_rounds 控制
+  max_reactor_rounds: 8     # Reactor 模式最多几轮推理（含工具调用）
+  summarize_every: 10       # 每 N 轮对话自动把聊天要点写入长期记忆，0 表示关闭
   tools: []
   # 可用工具示例（需要模型支持 tool calling）：
   # tools:
   #   - type: get_time          # 告诉模型当前时间
-  #   - type: look              # 让模型主动查看摄像头画面
-  #     detector:               # 给 look 配独立检测器：每次看都跑 YOLO，不受全局 detector 影响
+  #
+  #   - type: look              # 让模型主动查看摄像头画面（YOLO + VLM）
+  #     detector:
   #       type: yolo
   #       weights: yolov8n.pt
   #       conf: 0.4
-  #       # classes: [cat, dog, person]   # 不填则保留权重里的全部类别
+  #
+  #   - type: vision_agent      # 视觉子 Agent：复杂视觉任务（多轮推理）
+  #     max_rounds: 4
+  #     detector:
+  #       type: yolo
+  #       weights: yolov8n.pt
+  #       conf: 0.4
+  #
+  #   - type: mcp_server        # MCP 工具服务（stdio 模式）
+  #     name: filesystem
+  #     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  #
+  #   - type: mcp_server        # MCP 工具服务（SSE 模式）
+  #     name: brave_search
+  #     url: http://localhost:3001/sse
+  #     headers:
+  #       Authorization: "Bearer <token>"
 
 persona:
   name: 小团子

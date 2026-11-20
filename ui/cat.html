@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>小团子</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<style>
+/* ── design tokens ── */
+:root {
+  /* fur-derived palette */
+  --cream:       oklch(96% 0.018 82);
+  --cream-mid:   oklch(91% 0.022 78);
+  --warm-brown:  oklch(52% 0.095 56);
+  --amber:       oklch(72% 0.185 68);
+  --amber-dim:   oklch(60% 0.145 68);
+  --ink:         oklch(20% 0.025 248);
+
+  --bg:          oklch(94% 0.016 80);
+  --surface:     oklch(98% 0.008 80);
+  --text:        oklch(22% 0.028 50);
+  --muted:       oklch(58% 0.022 60);
+  --border:      oklch(86% 0.020 78);
+  --accent:      oklch(68% 0.185 68);
+  --accent-bg:   oklch(94% 0.055 68);
+  color-scheme:  light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg:        oklch(13% 0.020 240);
+    --surface:   oklch(19% 0.020 240);
+    --text:      oklch(93% 0.012 80);
+    --muted:     oklch(60% 0.016 240);
+    --border:    oklch(28% 0.018 240);
+    --accent-bg: oklch(24% 0.065 68);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg:        oklch(13% 0.020 240);
+  --surface:   oklch(19% 0.020 240);
+  --text:      oklch(93% 0.012 80);
+  --muted:     oklch(60% 0.016 240);
+  --border:    oklch(28% 0.018 240);
+  --accent-bg: oklch(24% 0.065 68);
+  color-scheme: dark;
+}
+
+*,*::before,*::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: 'Noto Sans SC', system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding-block:  max(32px, env(safe-area-inset-top,0px))
+                  max(32px, env(safe-area-inset-bottom,0px));
+  padding-left:   max(16px, env(safe-area-inset-left,0px));
+  padding-right:  max(16px, env(safe-area-inset-right,0px));
+}
+
+.stage {
+  display: flex; flex-direction: column; align-items: center; gap: 20px;
+  width: 100%; max-width: 380px;
+}
+
+/* name plate */
+.name-plate { display: flex; align-items: center; gap: 10px; }
+.name-plate h1 {
+  font-size: 1.5rem; font-weight: 700; letter-spacing: .04em;
+  color: var(--text); text-wrap: balance;
+}
+.mood-badge {
+  font-size: .72rem; font-weight: 500; letter-spacing: .07em;
+  background: var(--accent-bg); color: var(--accent);
+  border-radius: 999px; padding: 3px 10px;
+  border: 1px solid color-mix(in oklch, var(--accent) 30%, transparent);
+  transition: background 400ms, color 400ms;
+}
+
+/* cat sprite container */
+.cat-wrap {
+  position: relative;
+  width: 280px; height: 300px;
+  /* soft warm drop shadow matching fur color */
+  filter: drop-shadow(0 16px 32px color-mix(in oklch, var(--warm-brown) 18%, transparent));
+  cursor: pointer;
+  user-select: none;
+}
+
+/* base sprite: the webp illustration */
+.cat-sprite {
+  position: absolute;
+  inset: 0;
+  width: 100%; height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  /* breathing animation via subtle scale */
+  animation: breathe 3.2s ease-in-out infinite;
+  transform-origin: center 85%;
+  transition: transform 80ms;
+}
+.cat-sprite:active { transform: scale(0.97); }
+
+/* blink overlay: a pair of eyelids drawn via canvas */
+#blinkCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+}
+
+/* tail wagging: separate layer clipped to tail area */
+.tail-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  transform-origin: 68% 90%;
+  animation: tailWag 1.8s ease-in-out infinite;
+}
+
+/* animations */
+@keyframes breathe {
+  0%, 100% { transform: scaleY(1) scaleX(1); }
+  45%       { transform: scaleY(1.018) scaleX(0.994); }
+}
+
+@keyframes tailWag {
+  0%, 100% { transform: rotate(0deg); }
+  25%       { transform: rotate(4deg); }
+  75%       { transform: rotate(-3deg); }
+}
+
+@keyframes bounce {
+  0%   { transform: translateY(0); }
+  20%  { transform: translateY(-18px); }
+  40%  { transform: translateY(-6px); }
+  60%  { transform: translateY(-12px); }
+  80%  { transform: translateY(-3px); }
+  100% { transform: translateY(0); }
+}
+@keyframes shiver {
+  0%,100% { transform: rotate(0deg); }
+  20%     { transform: rotate(-3deg); }
+  40%     { transform: rotate(3deg); }
+  60%     { transform: rotate(-2deg); }
+  80%     { transform: rotate(2deg); }
+}
+@keyframes spin {
+  0%   { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.cat-wrap.anim-bounce { animation: bounce 0.6s ease-out; }
+.cat-wrap.anim-shiver { animation: shiver 0.5s ease-in-out; }
+.cat-wrap.anim-spin   { animation: spin   0.5s ease-in-out; }
+
+/* fast tail during excited mood */
+.cat-wrap.mood-excited .tail-layer { animation-duration: 0.6s; }
+.cat-wrap.mood-happy   .tail-layer { animation-duration: 1.0s; }
+.cat-wrap.mood-sleepy  .tail-layer { animation-duration: 3.5s; animation-name: tailWagSlow; }
+.cat-wrap.mood-alert   .tail-layer { animation: none; }
+
+@keyframes tailWagSlow {
+  0%, 100% { transform: rotate(0deg); }
+  50%       { transform: rotate(2deg); }
+}
+
+/* speech bubble */
+.bubble-wrap {
+  min-height: 72px; width: 100%;
+  display: flex; align-items: center; justify-content: center;
+}
+.bubble {
+  position: relative;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 18px; padding: 14px 20px;
+  font-size: .93rem; line-height: 1.65;
+  color: var(--text); max-width: 320px;
+  text-align: center;
+  box-shadow: 0 2px 12px color-mix(in oklch, var(--ink) 6%, transparent);
+  transition: opacity 200ms;
+}
+.bubble.fade { opacity: 0; }
+.bubble::before {
+  content: ''; position: absolute; top: -8px; left: 50%; transform: translateX(-50%);
+  width: 14px; height: 8px;
+  background: var(--surface);
+  clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
+}
+.bubble::after {
+  content: ''; position: absolute; top: -10px; left: 50%; transform: translateX(-50%);
+  width: 16px; height: 10px;
+  background: var(--border);
+  clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
+  z-index: -1;
+}
+
+/* actions */
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.btn {
+  font-family: inherit; font-size: .82rem; font-weight: 500;
+  background: var(--surface); color: var(--text);
+  border: 1.5px solid var(--border); border-radius: 999px;
+  padding: 8px 18px; cursor: pointer;
+  transition: background 100ms, border-color 100ms, transform 60ms;
+  min-height: 36px;
+}
+.btn:hover  { background: var(--accent-bg); border-color: color-mix(in oklch, var(--accent) 45%, transparent); }
+.btn:active { transform: scale(.94); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn.primary { background: var(--accent); color: oklch(100% 0 0); border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-sprite, .tail-layer { animation: none; }
+  .btn { transition: none; }
+  .cat-wrap.anim-bounce,
+  .cat-wrap.anim-shiver,
+  .cat-wrap.anim-spin   { animation: none; }
+}
+</style>
+</head>
+<body>
+<main class="stage">
+  <div class="name-plate">
+    <h1>小团子</h1>
+    <span class="mood-badge" id="moodBadge">平静</span>
+  </div>
+
+  <div class="cat-wrap" id="catWrap" onclick="petAction('pet')"
+       role="button" tabindex="0" aria-label="小团子，点击摸摸头">
+    <!-- illustration sprite -->
+    <img class="cat-sprite" src="assets/cat.webp" alt="小团子" id="catSprite" draggable="false">
+
+    <!-- blink canvas overlay (positioned to match eye region) -->
+    <canvas id="blinkCanvas" width="280" height="300" aria-hidden="true"></canvas>
+
+    <!-- tail uses same sprite cropped/rotated – simpler: just animate the whole wrap lightly -->
+    <!-- tail wag is handled by CSS on .cat-wrap via keyframes applied to a pseudo clone -->
+  </div>
+
+  <div class="bubble-wrap">
+    <div class="bubble" id="bubble">嗯……今天的阳光不错呀。</div>
+  </div>
+
+  <div class="actions">
+    <button class="btn"         onclick="petAction('pet')">摸摸头</button>
+    <button class="btn"         onclick="petAction('feed')">喂零食</button>
+    <button class="btn"         onclick="petAction('play')">逗一逗</button>
+    <button class="btn primary" onclick="petAction('call')">叫它</button>
+  </div>
+</main>
+
+<script>
+// ── blink system ──────────────────────────────────────────────────────────
+// The eye region in the 280×300 canvas space (approximate, based on webp layout)
+// Eyes are roughly centered around x:118,y:112 (left) and x:166,y:110 (right)
+const EYES = [
+  { cx: 112, cy: 108, rx: 20, ry: 15 },
+  { cx: 164, cy: 106, rx: 20, ry: 15 },
+];
+
+const blinkCanvas = document.getElementById('blinkCanvas');
+const bctx = blinkCanvas.getContext('2d');
+// Scale for DPR
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+blinkCanvas.width  = 280 * DPR;
+blinkCanvas.height = 300 * DPR;
+bctx.scale(DPR, DPR);
+
+let blinkPhase = 0;   // 0 = open
+let blinkTimer = 0;
+let currentMood = 'calm';
+
+// Fur-colored "eyelid" tones pulled from the illustration
+const LID_COLOR = {
+  light: 'oklch(94% 0.015 80)',
+  dark:  'oklch(16% 0.025 240)',
+};
+
+function getLidColor() {
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? LID_COLOR.dark : LID_COLOR.light;
+}
+
+function drawBlink(frac) {
+  bctx.clearRect(0, 0, 280, 300);
+  if (frac < 0.02) return;
+  bctx.fillStyle = getLidColor();
+  for (const e of EYES) {
+    // Upper lid sweeps down
+    bctx.beginPath();
+    bctx.ellipse(e.cx, e.cy - e.ry * (1 - frac), e.rx + 2, e.ry * frac + 2, 0, Math.PI, 0);
+    bctx.fill();
+    // Lower lid sweeps up
+    bctx.beginPath();
+    bctx.ellipse(e.cx, e.cy + e.ry * (1 - frac), e.rx + 2, e.ry * frac * 0.4 + 1, 0, 0, Math.PI);
+    bctx.fill();
+  }
+}
+
+// ── mood system ───────────────────────────────────────────────────────────
+const MOODS = {
+  calm:    { label: '平静',  blinkRate: 5.0, tailClass: '' },
+  happy:   { label: '开心',  blinkRate: 3.5, tailClass: 'mood-happy' },
+  sleepy:  { label: '困',    blinkRate: 2.0, tailClass: 'mood-sleepy' },
+  excited: { label: '兴奋',  blinkRate: 3.0, tailClass: 'mood-excited' },
+  alert:   { label: '警觉',  blinkRate: 7.0, tailClass: 'mood-alert' },
+};
+
+function setMood(m) {
+  if (!MOODS[m]) return;
+  currentMood = m;
+  document.getElementById('moodBadge').textContent = MOODS[m].label;
+  const wrap = document.getElementById('catWrap');
+  // remove old mood class
+  for (const k of Object.keys(MOODS)) wrap.classList.remove('mood-' + k);
+  if (MOODS[m].tailClass) wrap.classList.add(MOODS[m].tailClass);
+}
+
+// ── animation loop ────────────────────────────────────────────────────────
+let last = 0;
+let blinkFrac = 0;
+let blinkDir = 0;   // 0=waiting, 1=closing, -1=opening
+
+function loop(ts) {
+  const dt = Math.min((ts - last) / 1000, 0.05);
+  last = ts;
+
+  const mood = MOODS[currentMood];
+  blinkTimer += dt;
+
+  if (blinkDir === 0 && blinkTimer > mood.blinkRate) {
+    blinkDir = 1;
+    blinkTimer = 0;
+  }
+  if (blinkDir === 1) {
+    blinkFrac = Math.min(blinkFrac + dt * 10, 1);
+    if (blinkFrac >= 1) blinkDir = -1;
+  }
+  if (blinkDir === -1) {
+    blinkFrac = Math.max(blinkFrac - dt * 8, 0);
+    if (blinkFrac <= 0) { blinkFrac = 0; blinkDir = 0; }
+  }
+
+  // sleepy: half-closed eyes
+  const drawFrac = currentMood === 'sleepy'
+    ? Math.max(blinkFrac, 0.45)
+    : blinkFrac;
+
+  drawBlink(drawFrac);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ── interaction ───────────────────────────────────────────────────────────
+const LINES = {
+  pet:  ['嗯……再摸一下嘛。', '呼噜呼噜……', '哎，好舒服呀～', '这里这里，耳朵后面！', '嗯……别停。'],
+  feed: ['！！这是什么味道！', '嗯嗯嗯……好吃呀。', '还有吗？还有吗？', '爸爸最好啦～', '下次多来一点嘛。'],
+  play: ['哎那个是什么！！', '等等我追上了——', '嗯？跑哪去了……', '再来再来！', '……才不是玩累了。'],
+  call: ['嗯？叫我了？', '哎爸爸，干嘛呀。', '我在这里呀～', '嗯……来了来了。', '嗯？'],
+};
+const MOOD_MAP  = { pet:'happy', feed:'happy', play:'excited', call:'alert' };
+const ANIM_MAP  = { pet:'anim-shiver', feed:'anim-bounce', play:'anim-spin', call:'anim-bounce' };
+const IDLE_LINES = [
+  '嗯……今天的阳光不错呀。', '那边有个动静……是什么？',
+  '困了……眼睛好重。', '爸爸去哪了？', '嗯……想吃零食。', '……（盯着某处发呆）',
+];
+
+let calmTimer = null;
+let bubbleFading = false;
+
+function setText(text) {
+  const el = document.getElementById('bubble');
+  el.classList.add('fade');
+  setTimeout(() => {
+    el.textContent = text;
+    el.classList.remove('fade');
+  }, 180);
+}
+
+function triggerAnim(type) {
+  const wrap = document.getElementById('catWrap');
+  const cls = ANIM_MAP[type];
+  if (!cls) return;
+  wrap.classList.remove(cls);
+  void wrap.offsetWidth; // reflow
+  wrap.classList.add(cls);
+  wrap.addEventListener('animationend', () => wrap.classList.remove(cls), { once: true });
+}
+
+function petAction(type) {
+  const lines = LINES[type];
+  setText(lines[Math.floor(Math.random() * lines.length)]);
+  setMood(MOOD_MAP[type] || 'happy');
+  triggerAnim(type);
+
+  clearTimeout(calmTimer);
+  calmTimer = setTimeout(() => {
+    setMood('calm');
+    setText(IDLE_LINES[Math.floor(Math.random() * IDLE_LINES.length)]);
+  }, 5000);
+}
+
+// keyboard support
+document.getElementById('catWrap').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); petAction('pet'); }
+});
+
+// idle line rotation
+setInterval(() => {
+  if (currentMood === 'calm') {
+    setText(IDLE_LINES[Math.floor(Math.random() * IDLE_LINES.length)]);
+  }
+}, 10000);
+
+// ── PyWebView bridge ──────────────────────────────────────────────────────
+// Called from Python: window.agentSpeak(text, mood)
+// mood is one of the MOODS keys: calm/happy/sleepy/excited/alert
+// Also maps Chinese mood names from core/agent.py MoodState
+const MOOD_ZH_MAP = {
+  '开心': 'happy', '兴奋': 'excited', '好奇': 'happy',
+  '平静': 'calm',  '无聊': 'calm',   '撒娇': 'happy', '困': 'sleepy',
+};
+
+window.agentSpeak = function(text, mood) {
+  const mappedMood = MOOD_ZH_MAP[mood] || mood || 'calm';
+  setMood(mappedMood);
+  triggerAnim('pet');  // gentle shiver when speaking
+  setText(text);
+  clearTimeout(calmTimer);
+  calmTimer = setTimeout(() => setMood('calm'), 6000);
+};
+</script>
+</body>
+</html>
