@@ -31,7 +31,7 @@ class Look(Tool):
         "properties": {
             "question": {
                 "type": "string",
-                "description": "想从画面里确认什么，例如：桌上有没有东西，可以不填",
+                "description": '想从画面里确认什么，例如"桌上有没有东西"，可以不填',
             }
         },
     }

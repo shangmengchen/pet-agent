@@ -23,13 +23,17 @@ class LLMClient:
 
     def __init__(self, config: dict):
         cfg = config["llm"]
-        self.model = cfg["model"]
-        self.embedding_model = cfg.get("embedding_model")
+        provider = cfg["providers"][cfg["provider"]]
+        self.model = provider["model"]
+        self.embedding_model = provider.get("embedding_model")
         self.max_tokens = cfg.get("max_tokens", 200)
-        self._client = OpenAI(
-            base_url=cfg["base_url"],
-            api_key=cfg.get("api_key", "none"),
-            timeout=cfg.get("timeout", 120),
+        timeout = cfg.get("timeout", 120)
+        api_key = provider.get("api_key") or "none"
+        self._client = OpenAI(base_url=provider["base_url"], api_key=api_key, timeout=timeout)
+        self._embed_client = OpenAI(
+            base_url=provider.get("embedding_base_url", provider["base_url"]),
+            api_key=provider.get("embedding_api_key", api_key),
+            timeout=timeout,
         )
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None):
@@ -47,5 +51,5 @@ class LLMClient:
     def embed(self, texts: list[str]) -> list[np.ndarray]:
         if not self.embedding_model:
             raise RuntimeError("配置里缺少 llm.embedding_model，无法做向量检索")
-        resp = self._client.embeddings.create(model=self.embedding_model, input=texts)
+        resp = self._embed_client.embeddings.create(model=self.embedding_model, input=texts)
         return [np.asarray(d.embedding, dtype=np.float32) for d in resp.data]

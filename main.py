@@ -8,7 +8,7 @@ from core.app import Pet
 from core.config import load_config
 from core.registry import create
 from core.speaker import Speaker
-from workflows import log_loop, motion_watcher, voice_loop
+from workflows import log_loop, motion_watcher, preview, voice_loop
 
 
 def chat_console(pet: Pet) -> None:
@@ -24,13 +24,54 @@ def chat_console(pet: Pet) -> None:
             print(f"{pet.config['persona']['name']}> {pet.agent.chat(text)}")
 
 
-def start_ui_server(ui_dir: Path, port: int = 0) -> int:
-    """托管 ui/ 目录，port=0 让 OS 分配空闲端口，返回实际端口。"""
-    handler = functools.partial(
-        http.server.SimpleHTTPRequestHandler,
-        directory=str(ui_dir),
-    )
-    server = http.server.HTTPServer(("127.0.0.1", port), handler)
+class UIHandler(http.server.SimpleHTTPRequestHandler):
+    stream: preview.CameraStream | None = None
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/camera.mjpg":
+            self._serve_camera()
+        else:
+            super().do_GET()
+
+    def _serve_camera(self) -> None:
+        if self.stream is None:
+            self.send_error(404, "camera stream disabled")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        seq = -1
+        try:
+            while True:
+                new_seq, jpeg = self.stream.wait_frame(seq)
+                if jpeg is None or new_seq == seq:
+                    if self.stream.stopped:
+                        break
+                    continue
+                seq = new_seq
+                self.wfile.write(
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(jpeg)).encode()
+                    + b"\r\n\r\n"
+                    + jpeg
+                    + b"\r\n"
+                )
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def log_message(self, *args):
+        pass
+
+
+def start_ui_server(
+    ui_dir: Path, port: int = 0, stream: "preview.CameraStream | None" = None
+) -> int:
+    """托管 ui/ 目录并提供 /camera.mjpg，port=0 让 OS 分配空闲端口，返回实际端口。"""
+    handler_cls = type("BoundUIHandler", (UIHandler,), {"stream": stream})
+    handler = functools.partial(handler_cls, directory=str(ui_dir))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.daemon_threads = True
     actual_port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
@@ -45,20 +86,39 @@ class PetBridge:
         self._window_ref = window_ref  # 用 list 包一层，让回调里可以拿到 window
 
     def chat(self, text: str) -> str:
-        """前端发消息给宠物，返回回复文字（同时触发 on_speak 回调）。"""
-        return self._pet.agent.chat(text)
+        """前端发消息给宠物，返回回复文字并触发语音播报。"""
+        reply = self._pet.agent.chat(text)
+        self.speak(reply)
+        return reply
+
+    def wake(self) -> None:
+        """与语音唤醒词等效，让语音循环进入对话。"""
+        self._pet.wake_requested.set()
+
+    def speak(self, text: str) -> None:
+        """在后台播报前端的交互文案，避免阻塞网页响应。"""
+        if self._pet.speaker:
+            threading.Thread(
+                target=self._pet.speaker.say,
+                args=(text,),
+                kwargs={"urgent": True},
+                daemon=True,
+            ).start()
 
 
 def launch_ui(pet: Pet) -> None:
     """在主线程启动 PyWebView 窗口（PyWebView 要求在主线程运行）。"""
     try:
         import webview
-    except ImportError:
-        print("[ui] 需要安装 pywebview: pip install pywebview", flush=True)
-        return
+    except ImportError as e:
+        raise RuntimeError(
+            "猫咪网页 UI 需要 PyWebView，请先运行 .venv\\Scripts\\python.exe -m pip install -r requirements-ui.txt"
+        ) from e
 
     ui_dir = Path(__file__).parent / "ui"
-    port = start_ui_server(ui_dir)
+    stream = preview.CameraStream(pet, fps=pet.config.get("ui", {}).get("camera_fps", 5))
+    stream.start()
+    port = start_ui_server(ui_dir, stream=stream)
     url = f"http://127.0.0.1:{port}/cat.html"
     print(f"[ui] 前端服务: {url}", flush=True)
 
@@ -82,12 +142,15 @@ def launch_ui(pet: Pet) -> None:
         url=url,
         js_api=bridge,
         width=460,
-        height=700,
+        height=940,
         resizable=True,
         frameless=False,
     )
     window_ref.append(win)
-    webview.start()  # 阻塞直到窗口关闭
+    try:
+        webview.start()  # 阻塞直到窗口关闭
+    finally:
+        stream.stop()
 
 
 def main() -> None:
@@ -97,6 +160,7 @@ def main() -> None:
     parser.add_argument("--chat", action="store_true", help="控制台文字对话（不开摄像头）")
     parser.add_argument("--say", metavar="文本", help="用 TTS 播报一句话后退出")
     parser.add_argument("--ui", action="store_true", help="打开宠物窗口，并启动常驻任务")
+    parser.add_argument("--preview", action="store_true", help="实时显示摄像头画面和检测框，按 q 退出")
     args = parser.parse_args()
 
     pet = Pet(load_config(args.config))
@@ -120,6 +184,10 @@ def main() -> None:
 
         if args.once:
             log_loop.run(pet, stop, once=True)
+            return
+
+        if args.preview:
+            preview.run(pet, stop)
             return
 
         # ── 常驻后台线程 ─────────────────────────────────────────────────

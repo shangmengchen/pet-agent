@@ -219,6 +219,21 @@ body {
 .btn.primary { background: var(--accent); color: oklch(100% 0 0); border-color: var(--accent); }
 .btn.primary:hover { filter: brightness(1.08); }
 
+/* camera */
+.camera {
+  width: 100%;
+  background: var(--surface); border: 1.5px solid var(--border);
+  border-radius: 16px; overflow: hidden;
+}
+.camera-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 14px; font-size: .78rem; color: var(--muted);
+}
+.camera-head .live { color: var(--accent); font-weight: 600; }
+.camera img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #000; }
+.camera.offline img { display: none; }
+.camera.offline .live { color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   .cat-sprite, .tail-layer { animation: none; }
   .btn { transition: none; }
@@ -257,6 +272,14 @@ body {
     <button class="btn"         onclick="petAction('play')">逗一逗</button>
     <button class="btn primary" onclick="petAction('call')">叫它</button>
   </div>
+
+  <section class="camera" id="camera" aria-label="摄像头实时画面">
+    <div class="camera-head">
+      <span>它眼中的世界（绿框是猫）</span>
+      <span class="live" id="cameraStatus">● 连接中</span>
+    </div>
+    <img id="cameraImg" alt="摄像头实时画面" draggable="false">
+  </section>
 </main>
 
 <script>
@@ -399,9 +422,17 @@ function triggerAnim(type) {
 
 function petAction(type) {
   const lines = LINES[type];
-  setText(lines[Math.floor(Math.random() * lines.length)]);
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  setText(line);
   setMood(MOOD_MAP[type] || 'happy');
   triggerAnim(type);
+
+  const api = window.pywebview && window.pywebview.api;
+  if (type === 'call' && api && api.wake) {
+    api.wake().catch(err => console.error('[ui] 唤醒失败:', err));
+  } else if (api) {
+    api.speak(line).catch(err => console.error('[ui] TTS 播报失败:', err));
+  }
 
   clearTimeout(calmTimer);
   calmTimer = setTimeout(() => {
@@ -439,6 +470,26 @@ window.agentSpeak = function(text, mood) {
   clearTimeout(calmTimer);
   calmTimer = setTimeout(() => setMood('calm'), 6000);
 };
+
+// ── camera stream ─────────────────────────────────────────────────────────
+(function () {
+  const box = document.getElementById('camera');
+  const img = document.getElementById('cameraImg');
+  const status = document.getElementById('cameraStatus');
+  function connect() {
+    img.src = '/camera.mjpg?t=' + Date.now();
+  }
+  img.addEventListener('load', () => {
+    box.classList.remove('offline');
+    status.textContent = '● 实时';
+  });
+  img.addEventListener('error', () => {
+    box.classList.add('offline');
+    status.textContent = '○ 无画面';
+    setTimeout(connect, 3000);
+  });
+  connect();
+})();
 </script>
 </body>
 </html>

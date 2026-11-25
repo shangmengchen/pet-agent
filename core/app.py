@@ -45,6 +45,19 @@ class Pet:
             on_speak=self._on_speak_cb,
         )
         self._speak_callbacks: list = []
+        self._camera: Camera | None = None
+        self._camera_lock = threading.Lock()
+
+        voice_cfg = config.get("voice", {})
+        self.conversation_active = threading.Event()
+        self.wake_requested = threading.Event()
+        self.speaker: Speaker | None = None
+        if voice_cfg.get("tts"):
+            self.speaker = Speaker(
+                create("tts", voice_cfg["tts"]),
+                voice_cfg.get("quiet_hours"),
+                self.conversation_active,
+            )
 
     def register_speak_callback(self, cb) -> None:
         """注册 Agent 说话时的回调，cb(text: str, mood: str)。"""
@@ -56,17 +69,6 @@ class Pet:
                 cb(text, mood)
             except Exception as e:
                 print(f"[app] speak callback 出错: {e}", flush=True)
-        self._camera: Camera | None = None
-
-        voice_cfg = config.get("voice", {})
-        self.conversation_active = threading.Event()
-        self.speaker: Speaker | None = None
-        if voice_cfg.get("tts"):
-            self.speaker = Speaker(
-                create("tts", voice_cfg["tts"]),
-                voice_cfg.get("quiet_hours"),
-                self.conversation_active,
-            )
 
     def announce(self, text: str) -> None:
         if self.speaker:
@@ -75,7 +77,9 @@ class Pet:
     @property
     def camera(self) -> Camera:
         if self._camera is None:
-            self._camera = Camera(self.config)
+            with self._camera_lock:
+                if self._camera is None:
+                    self._camera = Camera(self.config)
         return self._camera
 
     def save_snapshot(self, frame, tag: str) -> Path:

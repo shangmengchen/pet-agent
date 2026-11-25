@@ -2,6 +2,7 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from datetime import datetime as real_datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,11 +10,13 @@ from unittest.mock import patch
 
 import numpy as np
 
+from core.app import Pet
 from core.agent import Agent, MoodState
 from core.base import Detection
 from core.knowledge import FileKnowledge
 from core.memory import LogStore
 from core.speaker import Speaker
+from core.tts import CosyVoiceTTS, PiperTTS, split_sentences
 from core.vectorstore import VectorStore
 from workflows import log_loop, motion_watcher, voice_loop
 
@@ -62,6 +65,113 @@ class FakeTool:
 
 
 class CoreFunctionalTests(unittest.TestCase):
+    def test_piper_plays_generated_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "voice.onnx"
+            model.touch()
+            tts = PiperTTS({"model": str(model)})
+            audio_started = []
+            tts.on_audio_start = audio_started.append
+
+            def write_audio(args, **_kwargs):
+                output = Path(args[args.index("--output_file") + 1])
+                with wave.open(str(output), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    wav.writeframes(np.zeros(160, dtype=np.int16).tobytes())
+
+            with patch("core.tts.subprocess.run", side_effect=write_audio), patch(
+                "sounddevice.play"
+            ) as play, patch("sounddevice.wait") as wait:
+                tts.speak("测试播报")
+
+            play.assert_called_once()
+            self.assertEqual(play.call_args.args[1], 16000)
+            wait.assert_called_once_with()
+            self.assertAlmostEqual(audio_started[0], 0.01)
+
+    def test_split_sentences_merges_short_pieces(self):
+        self.assertEqual(
+            split_sentences("好。今天天气真不错！我们一起出去玩一会儿吧。"),
+            ["好。今天天气真不错！", "我们一起出去玩一会儿吧。"],
+        )
+        # 末尾不足 min_chars 的短句并入前一句
+        self.assertEqual(split_sentences("今天天气真不错！好。"), ["今天天气真不错！好。"])
+        self.assertEqual(split_sentences("嗯。"), ["嗯。"])
+        self.assertEqual(split_sentences("  \n "), [])
+
+    def test_cosyvoice_instruct_posts_form_and_plays_raw_pcm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "ref.wav"
+            ref.write_bytes(b"RIFFfake")
+            tts = CosyVoiceTTS({"ref_audio": str(ref), "instruct": "用河南话说这句话"})
+            audio_started = []
+            tts.on_audio_start = audio_started.append
+            pcm = np.zeros(2400, dtype=np.int16).tobytes()
+            response = SimpleNamespace(content=pcm, raise_for_status=lambda: None)
+            with patch("requests.post", return_value=response) as post, patch(
+                "sounddevice.OutputStream"
+            ) as stream_cls:
+                tts.speak("今天下班以后，咱们一起去吃烩面吧。")
+
+            self.assertTrue(post.call_args.args[0].endswith("/inference_instruct2"))
+            self.assertEqual(post.call_args.kwargs["data"]["instruct_text"], "用河南话说这句话<|endofprompt|>")
+            self.assertIn("prompt_wav", post.call_args.kwargs["files"])
+            self.assertEqual(stream_cls.call_args.kwargs["samplerate"], 24000)
+            stream = stream_cls.return_value
+            stream.write.assert_called_once()
+            stream.stop.assert_called_once_with()
+            self.assertAlmostEqual(audio_started[0], 0.1)
+
+    def test_cosyvoice_preset_voice_uses_form_not_json(self):
+        tts = CosyVoiceTTS({"voice": "中文女"})
+        response = SimpleNamespace(content=b"\x00\x00\x00", raise_for_status=lambda: None)
+        with patch("requests.post", return_value=response) as post:
+            pcm = tts._synthesize("你好")
+        self.assertTrue(post.call_args.args[0].endswith("/inference_sft"))
+        self.assertNotIn("json", post.call_args.kwargs)
+        self.assertEqual(post.call_args.kwargs["data"], {"tts_text": "你好", "spk_id": "中文女"})
+        self.assertEqual(len(pcm), 1)  # 奇数字节被截成完整的 int16 样本
+
+    def test_cosyvoice_rejects_incomplete_config(self):
+        with self.assertRaises(ValueError):
+            CosyVoiceTTS({"instruct": "用河南话说这句话"})
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "ref.wav"
+            ref.write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                CosyVoiceTTS({"ref_audio": str(ref)})
+
+    def test_pet_camera_is_initialized_once_across_threads(self):
+        pet = Pet.__new__(Pet)
+        pet.config = {}
+        pet._camera = None
+        pet._camera_lock = threading.Lock()
+        barrier = threading.Barrier(5)
+        created = []
+
+        def make_camera(_config):
+            time.sleep(0.02)
+            camera = object()
+            created.append(camera)
+            return camera
+
+        results = []
+        with patch("core.app.Camera", side_effect=make_camera):
+            threads = [
+                threading.Thread(target=lambda: (barrier.wait(), results.append(pet.camera)))
+                for _ in range(5)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len(results), 5)
+        self.assertTrue(all(camera is created[0] for camera in results))
+
     def test_mood_drift_applies_only_new_idle_steps_and_mapping_is_valid(self):
         mood = MoodState(mood="\u5174\u594b", last_active=0)
         with patch("core.agent.time.time", return_value=3600):
@@ -312,6 +422,125 @@ class CoreFunctionalTests(unittest.TestCase):
             self.assertEqual(len(pet.logs), 2)
             self.assertEqual(pet.announcements, ["down", "down"])
 
+    def test_yolo_detect_filters_classes_but_detect_all_shows_everything(self):
+        from core.detectors import YoloDetector
+
+        def box(cls_id, conf, xyxy):
+            return SimpleNamespace(
+                cls=[cls_id],
+                conf=[conf],
+                xyxy=[SimpleNamespace(tolist=lambda xyxy=xyxy: xyxy)],
+            )
+
+        result = SimpleNamespace(
+            names={0: "person", 1: "cat"},
+            boxes=[box(0, 0.8, [0, 0, 5, 5]), box(1, 0.9, [1, 1, 6, 6])],
+        )
+        detector = YoloDetector.__new__(YoloDetector)
+        detector.model = SimpleNamespace(predict=lambda *a, **k: [result])
+        detector.conf, detector.imgsz, detector.device = 0.25, 640, None
+        detector._lock = threading.Lock()
+
+        detector.classes = {"cat"}
+        self.assertEqual([d.label for d in detector.detect(None)], ["cat"])
+        self.assertEqual([d.label for d in detector.detect_all(None)], ["person", "cat"])
+        detector.classes = None
+        self.assertEqual([d.label for d in detector.detect(None)], ["person", "cat"])
+
+    def test_draw_detections_highlights_only_focus_labels(self):
+        from workflows.preview import FOCUS_COLOR, OTHER_COLOR, draw_detections
+
+        frame = np.zeros((40, 40, 3), dtype=np.uint8)
+        draw_detections(
+            frame,
+            [Detection("cat", 0.9, (2, 20, 18, 38)), Detection("person", 0.8, (22, 20, 38, 38))],
+            focus={"cat"},
+        )
+        self.assertEqual(tuple(frame[30, 2]), FOCUS_COLOR)
+        self.assertEqual(tuple(frame[30, 22]), OTHER_COLOR)
+
+    def test_camera_stream_publishes_annotated_jpeg_with_all_detections(self):
+        from workflows.preview import CameraStream
+
+        class Detector:
+            classes = {"cat"}
+
+            def detect(self, frame):
+                raise AssertionError("display must not use the class-filtered detect()")
+
+            def detect_all(self, frame):
+                return [Detection("person", 0.8, (2, 2, 10, 10))]
+
+        pet = SimpleNamespace(
+            detector=Detector(),
+            camera=SimpleNamespace(read=lambda: np.zeros((32, 32, 3), dtype=np.uint8)),
+        )
+        stream = CameraStream(pet, fps=100)
+        stream.start()
+        try:
+            seq, jpeg = stream.wait_frame(0, timeout=5)
+        finally:
+            stream.stop()
+        self.assertGreater(seq, 0)
+        self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+
+    def test_ui_server_serves_mjpeg_stream_and_static_files(self):
+        import urllib.request
+
+        import main as app_main
+
+        class FakeStream:
+            def __init__(self):
+                self.calls = 0
+
+            def wait_frame(self, last_seq, timeout=5.0):
+                self.calls += 1
+                if self.calls > 1:
+                    raise ConnectionResetError
+                return 1, b"\xff\xd8jpegdata"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "hello.txt").write_text("hi", encoding="utf-8")
+            port = app_main.start_ui_server(Path(tmp), stream=FakeStream())
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/hello.txt", timeout=5) as r:
+                self.assertEqual(r.read(), b"hi")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/camera.mjpg", timeout=5) as r:
+                self.assertIn("multipart/x-mixed-replace", r.headers["Content-Type"])
+                self.assertIn(b"\xff\xd8jpegdata", r.read())
+
+    def test_ui_server_streams_real_camera_stream_connected_before_first_frame(self):
+        import http.client
+        import time
+
+        import main as app_main
+        from workflows.preview import CameraStream
+
+        def slow_read():
+            time.sleep(0.5)
+            return np.zeros((32, 32, 3), dtype=np.uint8)
+
+        pet = SimpleNamespace(
+            detector=SimpleNamespace(classes={"cat"}, detect_all=lambda frame: []),
+            camera=SimpleNamespace(read=slow_read),
+        )
+        stream = CameraStream(pet, fps=20)
+        stream.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                port = app_main.start_ui_server(Path(tmp), stream=stream)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/camera.mjpg")
+                resp = conn.getresponse()
+                data = b""
+                while b"\xff\xd8" not in data:
+                    chunk = resp.read1(4096)
+                    self.assertTrue(chunk, "stream closed before any frame arrived")
+                    data += chunk
+                conn.close()
+        finally:
+            stream.stop()
+        self.assertIn(b"--frame", data)
+
     def test_voice_loop_runs_wake_vad_stt_agent_and_reply(self):
         chunks = [np.zeros(1600, dtype=np.float32) for _ in range(2)]
 
@@ -345,7 +574,7 @@ class CoreFunctionalTests(unittest.TestCase):
 
         class FakeWake:
             def detect(self, chunk):
-                return True
+                return False
 
             def reset(self):
                 pass
@@ -390,8 +619,10 @@ class CoreFunctionalTests(unittest.TestCase):
                 "persona": {"name": "pet"},
             }
             conversation_active = threading.Event()
+            wake_requested = threading.Event()
 
             def __init__(self):
+                self.wake_requested.set()
                 self.speaker = FakeSpeaker()
                 self.agent = FakeAgent()
                 self.memory = None

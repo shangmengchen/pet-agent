@@ -52,8 +52,11 @@ def run(pet: Pet, stop: threading.Event) -> None:
             if chunk is None or speaker.speaking.is_set():
                 continue
 
+            requested = pet.wake_requested.is_set()
+            if requested:
+                pet.wake_requested.clear()
             if not in_session:
-                if not wake.detect(chunk):
+                if not requested and not wake.detect(chunk):
                     continue
                 in_session = True
                 pet.conversation_active.set()

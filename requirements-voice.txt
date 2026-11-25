@@ -2,5 +2,6 @@
 sounddevice
 sherpa-onnx
 piper-tts
+requests
 sentencepiece
 pypinyin
