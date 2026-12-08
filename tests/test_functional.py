@@ -14,7 +14,9 @@ from core.app import Pet
 from core.agent import Agent, MoodState
 from core.base import Detection
 from core.knowledge import FileKnowledge
+from core.intent import IntentRouter
 from core.memory import LogStore
+from core.observability import Tracing
 from core.speaker import Speaker
 from core.tts import CosyVoiceTTS, PiperTTS, split_sentences
 from core.vectorstore import VectorStore
@@ -65,6 +67,118 @@ class FakeTool:
 
 
 class CoreFunctionalTests(unittest.TestCase):
+    def test_intent_router_rules_and_mixed_intents(self):
+        router = IntentRouter(config={"semantic_fallback": False})
+        self.assertEqual(router.classify("陪我聊会儿").intent, "conversation")
+        visual = router.classify("看看现在摄像头里的猫在干什么")
+        self.assertEqual(visual.intent, "visual")
+        self.assertTrue(visual.need_camera)
+        remembered = router.classify("你还记得我之前告诉你的事情吗")
+        self.assertTrue(remembered.need_memory)
+        mixed = router.classify("刚才那只猫现在还在桌上吗")
+        self.assertEqual(mixed.intent, "mixed")
+        self.assertTrue(mixed.need_camera and mixed.need_memory)
+
+    def test_intent_router_embedding_tie_falls_back_safely(self):
+        class EmbeddingLLM:
+            def embed(self, texts):
+                vectors = []
+                for text in texts:
+                    if text == "这":
+                        vectors.append(np.array([1.0, 1.0, 0.0], dtype=np.float32))
+                    elif "看看" in text:
+                        vectors.append(np.array([1.0, 0.0, 0.0], dtype=np.float32))
+                    elif "记得" in text:
+                        vectors.append(np.array([0.0, 1.0, 0.0], dtype=np.float32))
+                    else:
+                        vectors.append(np.array([0.0, 0.0, 1.0], dtype=np.float32))
+                return vectors
+
+        router = IntentRouter(
+            EmbeddingLLM(), config={"semantic_fallback": True, "threshold": 0.01, "margin": 0.08}
+        )
+        decision = router.classify("这")
+        self.assertEqual(decision.intent, "conversation")
+        self.assertTrue(decision.fallback)
+        self.assertEqual(decision.reason, "semantic_low_margin")
+
+    def test_trace_spans_persist_parentage_and_default_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracing = Tracing({"db_path": str(Path(tmp) / "traces.db")})
+            with tracing.span("user.turn", attributes=tracing.attributes(
+                text="我的普通消息", source="ui"
+            )):
+                with tracing.span("intent.route", attributes={"route.intent": "conversation"}):
+                    pass
+            rows = tracing.recent()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["source"], "ui")
+            item = tracing.get_trace(rows[0]["trace_id"])
+            self.assertEqual({s["name"] for s in item["spans"]}, {"user.turn", "intent.route"})
+            self.assertEqual(item["attributes"]["input_summary"], "text chars=6")
+            child = next(s for s in item["spans"] if s["name"] == "intent.route")
+            self.assertTrue(child["parent_span_id"])
+            tracing.close()
+
+    def test_trace_optional_text_capture_redacts_secrets_and_contact_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracing = Tracing({
+                "db_path": str(Path(tmp) / "traces.db"), "capture_content": True,
+            })
+            summary = tracing.attributes(
+                text="联系13812345678或user@example.com，api_key=sk-1234567890123456"
+            )["input_summary"]
+            self.assertIn("[PII]", summary)
+            self.assertIn("[REDACTED]", summary)
+            self.assertNotIn("13812345678", summary)
+            self.assertNotIn("user@example.com", summary)
+            self.assertNotIn("sk-1234567890123456", summary)
+            tracing.close()
+
+    def test_pet_respond_routes_camera_only_for_visual_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracing = Tracing({"db_path": str(Path(tmp) / "traces.db")})
+
+            class FakeCamera:
+                quality = 80
+
+                def __init__(self):
+                    self.reads = 0
+
+                def read(self):
+                    self.reads += 1
+                    return np.zeros((8, 8, 3), dtype=np.uint8)
+
+            class FakeAgent:
+                def __init__(self):
+                    self.calls = []
+
+                def chat(self, text, image=None, route=None):
+                    self.calls.append((text, image, route))
+                    return "reply"
+
+            from core.app import Pet
+            pet = Pet.__new__(Pet)
+            pet.tracing = tracing
+            pet.intent_router = IntentRouter(config={"semantic_fallback": False})
+            fake_camera = FakeCamera()
+            pet._camera = fake_camera
+            pet.agent = FakeAgent()
+            pet.speaker = None
+
+            with patch("core.app.encode_jpeg", return_value=b"jpeg"):
+                self.assertEqual(pet.respond("陪我聊会儿"), "reply")
+                self.assertEqual(fake_camera.reads, 0)
+                self.assertIsNone(pet.agent.calls[-1][1])
+                self.assertEqual(pet.respond("看看现在摄像头里的猫在干什么"), "reply")
+                self.assertEqual(fake_camera.reads, 1)
+                self.assertEqual(pet.agent.calls[-1][1], b"jpeg")
+
+            rows = tracing.recent()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual({row["intent"] for row in rows}, {"conversation", "visual"})
+            tracing.close()
+
     def test_piper_plays_generated_audio(self):
         with tempfile.TemporaryDirectory() as tmp:
             model = Path(tmp) / "voice.onnx"

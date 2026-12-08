@@ -6,6 +6,7 @@ from datetime import datetime
 from core.app import Pet
 from core.audio import Microphone
 from core.registry import create
+from core.observability import span_attribute
 from core.vad import Segmenter
 from core.vision import encode_jpeg
 
@@ -21,10 +22,15 @@ def _summarize(pet: Pet) -> None:
     )
     prompt = f"下面是刚结束的一段对话。请用一到两句话总结要记住的事，只写事实，不要加评价。\n\n{dialog}"
     try:
-        summary = pet.llm.chat([{"role": "user", "content": prompt}])
-        if summary:
-            pet.memory.add(f"对话摘要：{summary}")
-            print(f"[voice] 已记入长期记忆: {summary}", flush=True)
+        tracing = getattr(pet, "tracing", None)
+        root = tracing.span("voice.session_summary", attributes={"source": "voice"}) if tracing else _NullScope()
+        with root:
+            summary = pet.llm.chat([{"role": "user", "content": prompt}])
+            if summary:
+                persist = tracing.span("memory.persist", attributes={"text_chars": len(summary), "reason": "voice_session_summary"}) if tracing else _NullScope()
+                with persist:
+                    pet.memory.add(f"对话摘要：{summary}")
+                print(f"[voice] 已记入长期记忆: {summary}", flush=True)
     except Exception as e:
         print(f"[voice] 对话摘要失败: {e}", flush=True)
 
@@ -69,29 +75,29 @@ def run(pet: Pet, stop: threading.Event) -> None:
                 continue
 
             for segment in vad.feed(chunk):
-                text = stt.transcribe(segment)
-                if not text:
-                    continue
-                print(f"[{datetime.now():%H:%M:%S}] 你> {text}", flush=True)
-                try:
-                    camera = pet.camera
-                    frame = camera.read()
-                    image = encode_jpeg(frame, camera.quality)
-                    print(
-                        f"[voice] 当前摄像头画面已附加 ({frame.shape[1]}x{frame.shape[0]}, {len(image)} bytes)",
-                        flush=True,
-                    )
-                except Exception as e:
-                    print(f"[voice] 摄像头读取失败: {e}", flush=True)
-                    reply = "我现在没能读取摄像头画面，请检查摄像头。"
-                else:
+                tracing = getattr(pet, "tracing", None)
+                root = tracing.span("voice.turn", attributes={"source": "voice"}) if tracing else _NullScope()
+                with root:
+                    stt_scope = tracing.span("stt.transcribe", attributes={"audio_samples": len(segment)}) if tracing else _NullScope()
+                    with stt_scope:
+                        text = stt.transcribe(segment)
+                        span_attribute("transcript.chars", len(text or ""))
+                    if not text:
+                        continue
+                    print(f"[{datetime.now():%H:%M:%S}] 你> {text}", flush=True)
                     try:
-                        reply = pet.agent.chat(text, image=image)
+                        if hasattr(pet, "respond"):
+                            reply = pet.respond(text, source="voice", speak=True)
+                        else:
+                            camera = pet.camera
+                            frame = camera.read()
+                            image = encode_jpeg(frame, camera.quality)
+                            reply = pet.agent.chat(text, image=image)
+                            speaker.say(reply, urgent=True)
                     except Exception as e:
                         print(f"[voice] 对话失败: {e}", flush=True)
                         continue
-                print(f"[{datetime.now():%H:%M:%S}] {name}> {reply}", flush=True)
-                speaker.say(reply, urgent=True)
+                    print(f"[{datetime.now():%H:%M:%S}] {name}> {reply}", flush=True)
                 mic.flush()
                 vad.reset()
                 last_active = time.monotonic()
@@ -106,3 +112,11 @@ def run(pet: Pet, stop: threading.Event) -> None:
     finally:
         pet.conversation_active.clear()
         mic.close()
+
+
+class _NullScope:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False

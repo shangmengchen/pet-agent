@@ -138,8 +138,10 @@ class Agent:
         summarize_every: int = 10,
         max_reactor_rounds: int = 8,
         on_speak: "callable[[str, str], None] | None" = None,
+        tracing=None,
     ):
         self.llm = llm
+        self.tracing = tracing
         self.providers = providers
         self.max_tool_rounds = max_tool_rounds  # 保留兼容，实际由 max_reactor_rounds 控制
         self.max_reactor_rounds = max_reactor_rounds
@@ -179,11 +181,18 @@ class Agent:
         """只读，供外部（如 app.py）取原始基础 prompt。"""
         return self.persona.base_prompt
 
-    def build_system(self, query: str) -> str:
+    def build_system(self, query: str, route: dict | None = None) -> str:
         sections = [self.persona.render(self.mood)]
         for p in self.providers:
+            attrs = {"provider": p.title, "query_chars": len(query)}
+            scope = self.tracing.span("context.build", attributes=attrs) if self.tracing else _NullScope()
             try:
-                text = p.build(query)
+                with scope as span:
+                    builder = getattr(p, "build_for_route", None)
+                    text = builder(query, route) if builder and route is not None else p.build(query)
+                    if span:
+                        span.set_attribute("output.chars", len(text or ""))
+                        span.set_attribute("context.included", bool(text))
             except Exception as e:
                 print(f"[agent] 上下文 {p.title} 获取失败: {e}", flush=True)
                 continue
@@ -195,20 +204,30 @@ class Agent:
 
     def observe(self, jpeg: bytes, prompt: str, hint: str = "") -> str:
         """看一帧图并回复。hint 用来检索知识/记忆（图像本身无法检索）。"""
-        messages = [
-            {"role": "system", "content": self.build_system(hint or prompt)},
-            {"role": "user", "content": prompt},
-        ]
-        reply = self._run(attach_image(messages, jpeg))
-        if self._on_speak:
-            try:
-                self._on_speak(reply, self.mood.mood)
-            except Exception:
-                pass
-        return reply
+        scope = self.tracing.span("agent.observe", attributes={"image_bytes": len(jpeg), "prompt_chars": len(prompt)}) if self.tracing else _NullScope()
+        with scope:
+            messages = [
+                {"role": "system", "content": self.build_system(hint or prompt)},
+                {"role": "user", "content": prompt},
+            ]
+            reply = self._run(attach_image(messages, jpeg))
+            if self._on_speak:
+                try:
+                    self._on_speak(reply, self.mood.mood)
+                except Exception:
+                    pass
+            return reply
 
-    def chat(self, user_text: str, image: bytes | None = None) -> str:
-        system = self.build_system(user_text)
+    def chat(self, user_text: str, image: bytes | None = None, route: dict | None = None) -> str:
+        attrs = {"image_attached": image is not None, "input_chars": len(user_text)}
+        if route:
+            attrs.update({f"route.{k}": v for k, v in route.items() if v is not None and isinstance(v, (str, int, float, bool))})
+        scope = self.tracing.span("agent.chat", attributes=attrs) if self.tracing else _NullScope()
+        with scope:
+            return self._chat(user_text, image, route)
+
+    def _chat(self, user_text: str, image: bytes | None, route: dict | None) -> str:
+        system = self.build_system(user_text, route)
         if image is not None:
             system += (
                 "\n\n本轮提问附有刚拍摄的摄像头画面。回答关于眼前场景的问题时，以画面为准，"
@@ -227,7 +246,8 @@ class Agent:
         ]
         if image is not None:
             messages = attach_image(messages, image)
-        reply = self._run(messages)
+        allowed_tools = {route["tool_name"]} if route and route.get("tool_name") else None
+        reply = self._run(messages, allowed_tools=allowed_tools)
         self.history.append({"role": "user", "content": user_text})
         self.history.append({"role": "assistant", "content": reply})
         self.mood.after_interaction()
@@ -250,13 +270,16 @@ class Agent:
 
     # ── 内部 ───────────────────────────────────────────────────────────────
 
-    def _run(self, messages: list[dict]) -> str:
+    def _run(self, messages: list[dict], allowed_tools: set[str] | None = None) -> str:
         """Reactor 多轮推理循环。
 
         每轮：LLM 决定是否调用工具；有工具调用则执行并继续；
         无工具调用则视为最终回复返回。最多 max_reactor_rounds 轮。
         """
-        schemas = [t.schema() for t in self.tools.values()]
+        schemas = [
+            t.schema() for t in self.tools.values()
+            if allowed_tools is None or t.name in allowed_tools
+        ]
         if not schemas:
             return self.llm.chat(messages)
 
@@ -286,7 +309,7 @@ class Agent:
 
             # 执行本轮全部工具调用
             for c in msg.tool_calls:
-                result = self._call_tool(c)
+                result = self._call_tool(c, allowed_tools=allowed_tools)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": c.id,
@@ -300,12 +323,17 @@ class Agent:
         # 超出轮次，让模型基于已有上下文收尾
         return self.llm.chat(messages)
 
-    def _call_tool(self, call) -> str:
+    def _call_tool(self, call, allowed_tools: set[str] | None = None) -> str:
         tool = self.tools.get(call.function.name)
-        if tool is None:
+        if tool is None or (allowed_tools is not None and call.function.name not in allowed_tools):
             return f"未知工具: {call.function.name}"
         try:
-            return str(tool.run(**json.loads(call.function.arguments or "{}")))
+            scope = self.tracing.span("tool.execute", attributes={"tool.name": tool.name}) if self.tracing else _NullScope()
+            with scope as span:
+                result = str(tool.run(**json.loads(call.function.arguments or "{}")))
+                if span:
+                    span.set_attribute("output.chars", len(result))
+                return result
         except Exception as e:
             return f"工具执行出错: {e}"
 
@@ -331,6 +359,16 @@ class Agent:
         try:
             summary = self.llm.chat(messages)
             if summary:
-                self.memory.add(summary)
+                scope = self.tracing.span("memory.persist", attributes={"text_chars": len(summary), "reason": "conversation_summary"}) if self.tracing else _NullScope()
+                with scope:
+                    self.memory.add(summary)
         except Exception as e:
             print(f"[agent] 对话摘要写入记忆失败: {e}", flush=True)
+
+
+class _NullScope:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False

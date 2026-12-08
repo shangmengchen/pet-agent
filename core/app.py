@@ -8,7 +8,9 @@ from pathlib import Path
 from core.agent import Agent
 from core.base import Memory
 from core.llm_client import LLMClient
+from core.intent import IntentRouter
 from core.memory import LogStore
+from core.observability import Tracing, span_attribute
 from core.registry import create, load_plugins
 from core.speaker import Speaker
 from core.vision import Camera, encode_jpeg
@@ -21,7 +23,8 @@ class Pet:
         self.config = config
         load_plugins(config.get("plugins", []))
 
-        self.llm = LLMClient(config)
+        self.tracing = Tracing(config.get("observability", {}))
+        self.llm = LLMClient(config, tracing=self.tracing)
         self.detector = create("detector", config.get("detector", {"type": "none"}))
         self.logs = LogStore(config["log"]["db_path"])
 
@@ -43,6 +46,12 @@ class Pet:
             summarize_every=agent_cfg.get("summarize_every", 10),
             max_reactor_rounds=agent_cfg.get("max_reactor_rounds", 8),
             on_speak=self._on_speak_cb,
+            tracing=self.tracing,
+        )
+        self.intent_router = IntentRouter(
+            self.llm,
+            config.get("intent_router", {}),
+            available_tools=set(self.agent.tools),
         )
         self._speak_callbacks: list = []
         self._camera: Camera | None = None
@@ -74,6 +83,45 @@ class Pet:
         if self.speaker:
             self.speaker.say(text)
 
+    def respond(self, text: str, source: str = "console", speak: bool = False) -> str:
+        """Route one user turn, acquire only required context, answer and optionally speak."""
+        attrs = self.tracing.attributes(text=text, source=source)
+        with self.tracing.span("user.turn", attributes=attrs):
+            with self.tracing.span("intent.route", attributes={"input_chars": len(text)}) as route_span:
+                decision = self.intent_router.classify(text)
+                route = decision.to_dict()
+                if route_span:
+                    for key, value in route.items():
+                        if value is not None and isinstance(value, (str, int, float, bool)):
+                            route_span.set_attribute(f"route.{key}", value)
+                span_attribute("route.intent", decision.intent)
+            # Also put the selected route on the root span for the recent-trace list.
+            span_attribute("route.intent", decision.intent)
+
+            image = None
+            if decision.need_camera:
+                try:
+                    with self.tracing.span("camera.capture", attributes={"purpose": "user_visual_request"}):
+                        frame = self.camera.read()
+                        image = encode_jpeg(frame, self.camera.quality)
+                        span_attribute("camera.width", int(frame.shape[1]))
+                        span_attribute("camera.height", int(frame.shape[0]))
+                        span_attribute("camera.jpeg_bytes", len(image))
+                except Exception as exc:
+                    span_attribute("camera.error", type(exc).__name__)
+                    reply = "我现在没能读取摄像头画面，请检查摄像头。"
+                    if speak and self.speaker:
+                        with self.tracing.span("tts.speak", attributes={"output_chars": len(reply)}):
+                            self.speaker.say(reply, urgent=True)
+                    return reply
+
+            reply = self.agent.chat(text, image=image, route=route)
+            span_attribute("response.chars", len(reply))
+            if speak and self.speaker:
+                with self.tracing.span("tts.speak", attributes={"output_chars": len(reply)}):
+                    self.speaker.say(reply, urgent=True)
+            return reply
+
     @property
     def camera(self) -> Camera:
         if self._camera is None:
@@ -92,14 +140,17 @@ class Pet:
 
     def write_log(self, frame, prompt: str | None = None, hint: str = "") -> str:
         prompt = prompt or self.config["persona"]["log_prompt"]
-        text = self.agent.observe(encode_jpeg(frame, self.camera.quality), prompt, hint)
-        self.logs.add(text)
-        if self.memory:
-            try:
-                self.memory.add(text)
-            except Exception as e:
-                print(f"[memory] 写入长期记忆失败: {e}", flush=True)
-        return text
+        with self.tracing.span("observation.write_log", attributes={"prompt_chars": len(prompt)}):
+            text = self.agent.observe(encode_jpeg(frame, self.camera.quality), prompt, hint)
+            with self.tracing.span("log.persist", attributes={"output_chars": len(text)}):
+                self.logs.add(text)
+            if self.memory:
+                try:
+                    with self.tracing.span("memory.persist", attributes={"text_chars": len(text)}):
+                        self.memory.add(text)
+                except Exception as e:
+                    print(f"[memory] 写入长期记忆失败: {e}", flush=True)
+            return text
 
     def close(self) -> None:
         if self._camera:
@@ -109,3 +160,4 @@ class Pet:
             store = getattr(provider, "store", None)
             if store:
                 store.close()
+        self.tracing.close()

@@ -233,6 +233,14 @@ body {
 .camera img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #000; }
 .camera.offline img { display: none; }
 .camera.offline .live { color: var(--muted); }
+.trace-panel {
+  width: 100%; background: var(--surface); border: 1.5px solid var(--border);
+  border-radius: 16px; padding: 12px; color: var(--text); font-size: .8rem;
+}
+.trace-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.trace-list { display:flex; flex-direction:column; gap:6px; max-height:190px; overflow:auto; }
+.trace-row { display:flex; justify-content:space-between; gap:8px; text-align:left; width:100%; border:1px solid var(--border); border-radius:9px; padding:7px 9px; background:var(--bg); color:var(--text); font:inherit; cursor:pointer; }
+.trace-detail { margin-top:8px; max-height:240px; overflow:auto; white-space:pre-wrap; color:var(--muted); line-height:1.5; }
 
 @media (prefers-reduced-motion: reduce) {
   .cat-sprite, .tail-layer { animation: none; }
@@ -279,6 +287,12 @@ body {
       <span class="live" id="cameraStatus">● 连接中</span>
     </div>
     <img id="cameraImg" alt="摄像头实时画面" draggable="false">
+  </section>
+
+  <section class="trace-panel" aria-label="Agent 链路监控">
+    <div class="trace-head"><b>Agent 链路</b><button class="btn" onclick="loadTraces()">刷新</button></div>
+    <div id="traceList" class="trace-list">打开面板后显示最近链路</div>
+    <pre id="traceDetail" class="trace-detail"></pre>
   </section>
 </main>
 
@@ -490,6 +504,51 @@ window.agentSpeak = function(text, mood) {
   });
   connect();
 })();
+
+// ── local Agent trace monitor ───────────────────────────────────────────
+function traceApi() { return window.pywebview && window.pywebview.api; }
+async function loadTraces() {
+  const api = traceApi();
+  const list = document.getElementById('traceList');
+  if (!api || !api.recent_traces) { list.textContent = '链路数据仅在桌面窗口中可用'; return; }
+  try {
+    const rows = await api.recent_traces(30);
+    list.replaceChildren();
+    if (!rows.length) { list.textContent = '还没有链路记录'; return; }
+    for (const row of rows) {
+      const button = document.createElement('button');
+      button.className = 'trace-row';
+      const left = document.createElement('span');
+      left.textContent = `${row.started_at} · ${row.intent || row.name} · ${row.source || 'background'} · ${row.status}`;
+      const right = document.createElement('span');
+      right.textContent = `${row.duration_ms} ms · ${row.span_count} 步`;
+      button.append(left, right);
+      button.onclick = () => showTrace(row.trace_id);
+      list.append(button);
+    }
+  } catch (err) { list.textContent = `读取失败：${String(err)}`; }
+}
+async function showTrace(traceId) {
+  const detail = document.getElementById('traceDetail');
+  try {
+    const trace = await traceApi().get_trace(traceId);
+    const byId = new Map(trace.spans.map(span => [span.span_id, span]));
+    function depth(span) {
+      let value = 0, parent = span.parent_span_id, seen = new Set();
+      while (parent && byId.has(parent) && !seen.has(parent)) {
+        seen.add(parent); value += 1; parent = byId.get(parent).parent_span_id;
+      }
+      return value;
+    }
+    detail.textContent = trace.spans.map(span => {
+      const attrs = Object.entries(span.attributes || {})
+        .map(([key, value]) => `  ${key}: ${value}`).join('\n');
+      return `${'  '.repeat(depth(span))}${span.name}  ${span.status}  ${span.duration_ms} ms${attrs ? `\n${attrs}` : ''}`;
+    }).join('\n\n');
+  } catch (err) { detail.textContent = `读取失败：${String(err)}`; }
+}
+window.addEventListener('pywebviewready', loadTraces);
+setInterval(() => { if (document.visibilityState === 'visible') loadTraces(); }, 15000);
 </script>
 </body>
 </html>

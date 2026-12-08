@@ -21,7 +21,7 @@ def chat_console(pet: Pet) -> None:
         if text in ("exit", "quit"):
             break
         if text:
-            print(f"{pet.config['persona']['name']}> {pet.agent.chat(text)}")
+            print(f"{pet.config['persona']['name']}> {pet.respond(text, source='console')}")
 
 
 class UIHandler(http.server.SimpleHTTPRequestHandler):
@@ -87,9 +87,13 @@ class PetBridge:
 
     def chat(self, text: str) -> str:
         """前端发消息给宠物，返回回复文字并触发语音播报。"""
-        reply = self._pet.agent.chat(text)
-        self.speak(reply)
-        return reply
+        return self._pet.respond(text, source="ui", speak=True)
+
+    def recent_traces(self, limit: int = 50) -> list[dict]:
+        return self._pet.tracing.recent(limit)
+
+    def get_trace(self, trace_id: str) -> dict | None:
+        return self._pet.tracing.get_trace(trace_id)
 
     def wake(self) -> None:
         """与语音唤醒词等效，让语音循环进入对话。"""

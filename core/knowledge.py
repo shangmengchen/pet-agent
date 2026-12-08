@@ -89,15 +89,34 @@ class FileKnowledge(ContextProvider):
         return "\n\n".join(p for p in parts if p)
 
     def build(self, query: str) -> str:
-        if not self._synced:
-            self._sync()
+        return self.build_for_route(query, None)
+
+    def build_for_route(self, query: str, route: dict | None) -> str:
         parts = []
         always = self._always()
         if always:
             parts.append(always)
-        if query and self.store.count() > 0:
-            qvec = self.llm.embed([query])[0]
-            hits = [t for s, t in self.store.search(qvec, self.top_k) if s >= self.min_score]
-            if hits:
-                parts.append("相关资料：\n" + "\n---\n".join(hits))
+        should_search = route is None or route.get("need_knowledge", True)
+        if should_search and not self._synced:
+            self._sync()
+        if should_search and query and self.store.count() > 0:
+            tracing = getattr(self.llm, "tracing", None)
+            scope = tracing.span("knowledge.search", attributes={"query_chars": len(query), "top_k": self.top_k}) if tracing else _NullScope()
+            with scope as span:
+                qvec = self.llm.embed([query])[0]
+                scored = self.store.search(qvec, self.top_k)
+                hits = [t for s, t in scored if s >= self.min_score]
+                if span:
+                    span.set_attribute("retrieval.candidates", len(scored))
+                    span.set_attribute("retrieval.hits", len(hits))
+                if hits:
+                    parts.append("相关资料：\n" + "\n---\n".join(hits))
         return "\n\n".join(parts)
+
+
+class _NullScope:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False

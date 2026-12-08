@@ -55,8 +55,28 @@ class VectorMemory(Memory):
         self.store.add(stamped, self.llm.embed([text])[0], source="memory")
 
     def build(self, query: str) -> str:
+        return self.build_for_route(query, None)
+
+    def build_for_route(self, query: str, route: dict | None) -> str:
+        if route is not None and not route.get("need_memory", False):
+            return ""
         if not query or self.store.count() == 0:
             return ""
-        qvec = self.llm.embed([query])[0]
-        hits = [t for s, t in self.store.search(qvec, self.top_k) if s >= self.min_score]
+        tracing = getattr(self.llm, "tracing", None)
+        scope = tracing.span("memory.search", attributes={"query_chars": len(query), "top_k": self.top_k}) if tracing else _NullScope()
+        with scope as span:
+            qvec = self.llm.embed([query])[0]
+            scored = self.store.search(qvec, self.top_k)
+            hits = [t for s, t in scored if s >= self.min_score]
+            if span:
+                span.set_attribute("retrieval.candidates", len(scored))
+                span.set_attribute("retrieval.hits", len(hits))
         return "\n".join(hits)
+
+
+class _NullScope:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False
