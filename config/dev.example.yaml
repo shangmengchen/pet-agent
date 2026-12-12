@@ -1,0 +1,82 @@
+# Copy to config/dev.yaml and adjust for your machine. Never put real credentials here in Git.
+plugins: []
+
+llm:
+  provider: ollama
+  timeout: 120
+  max_tokens: 200
+  providers:
+    ollama:
+      base_url: http://localhost:11435/v1
+      api_key: ollama
+      model: qwen2.5vl:3b
+      embedding_model: bge-m3
+      embedding_base_url: http://localhost:11435/v1
+      embedding_api_key: ollama
+    # Example for an OpenAI-compatible remote service:
+    # remote:
+    #   base_url: https://api.example.com/v1
+    #   api_key: "<SET_LOCALLY>"
+    #   model: <model-name>
+    # Then set provider: remote above.
+
+observability:
+  enabled: true
+  db_path: data/traces.db
+  retention_days: 14
+  capture_content: false
+
+camera:
+  index: 0
+  width: 640
+  height: 480
+  jpeg_quality: 85
+
+log:
+  interval_seconds: 60
+  db_path: data/pet.db
+  snapshot_dir: data/snapshots
+
+detector:
+  type: none
+
+watcher:
+  fps: 2
+  triggers: []
+
+voice:
+  enabled: false
+  session_timeout_seconds: 20
+  quiet_hours: null
+  tts:
+    type: print
+
+context:
+  - type: files
+    always_dir: knowledge/world
+    docs_dir: knowledge/docs
+    db_path: data/knowledge.db
+    top_k: 3
+    min_score: 0.35
+  - type: vector_memory
+    db_path: data/memory.db
+    top_k: 3
+    min_score: 0.35
+
+agent:
+  short_term_turns: 6
+  max_reactor_rounds: 8
+  summarize_every: 10
+  tools: []
+
+intent_router:
+  semantic_fallback: true
+  threshold: 0.58
+  margin: 0.08
+
+persona:
+  name: 小团子
+  system_prompt: |
+    你是一只住在主人家里的小宠物，名叫小团子。你用可爱、简短的中文第一人称说话。
+    只描述画面里真实看到的内容，看不清就直说看不清，不要编造。
+  log_prompt: 请用一到两句话记录你现在看到的画面。
