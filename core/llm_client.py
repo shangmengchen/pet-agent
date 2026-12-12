@@ -61,6 +61,9 @@ class LLMClient:
                 span_attribute("llm.prompt_tokens", getattr(usage, "prompt_tokens", 0) or 0)
                 span_attribute("llm.completion_tokens", getattr(usage, "completion_tokens", 0) or 0)
                 span_attribute("llm.total_tokens", getattr(usage, "total_tokens", 0) or 0)
+                span_attribute("llm.usage_available", True)
+            else:
+                span_attribute("llm.usage_available", False)
             msg = response.choices[0].message
             span_attribute("output.chars", len(msg.content or ""))
             span_attribute("tool_calls", len(msg.tool_calls or []))
@@ -78,8 +81,18 @@ class LLMClient:
         scope = self.tracing.span(
             "llm.embed", attributes={"model": self.embedding_model, "input_count": len(texts)}
         ) if self.tracing else _null_scope()
-        with scope:
+        with scope as span:
             resp = self._embed_client.embeddings.create(model=self.embedding_model, input=texts)
+            usage = getattr(resp, "usage", None)
+            if usage is not None:
+                prompt_tokens = getattr(usage, "prompt_tokens", None)
+                if prompt_tokens is None:
+                    prompt_tokens = getattr(usage, "total_tokens", 0)
+                span_attribute("llm.prompt_tokens", prompt_tokens or 0)
+                span_attribute("llm.completion_tokens", 0)
+                span_attribute("llm.total_tokens", getattr(usage, "total_tokens", prompt_tokens or 0) or 0)
+            else:
+                span_attribute("llm.usage_available", False)
             return [np.asarray(d.embedding, dtype=np.float32) for d in resp.data]
 
 

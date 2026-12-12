@@ -521,7 +521,11 @@ async function loadTraces() {
       const left = document.createElement('span');
       left.textContent = `${row.started_at} · ${row.intent || row.name} · ${row.source || 'background'} · ${row.status}`;
       const right = document.createElement('span');
-      right.textContent = `${row.duration_ms} ms · ${row.span_count} 步`;
+      const usage = row.token_usage || {};
+      const tokenLabel = usage.calls
+        ? `${usage.total_tokens} Token · ${usage.usage_calls}/${usage.calls} 次有数据`
+        : '无模型 Token 数据';
+      right.textContent = `${row.duration_ms} ms · ${row.span_count} 步 · ${tokenLabel}`;
       button.append(left, right);
       button.onclick = () => showTrace(row.trace_id);
       list.append(button);
@@ -532,6 +536,10 @@ async function showTrace(traceId) {
   const detail = document.getElementById('traceDetail');
   try {
     const trace = await traceApi().get_trace(traceId);
+    const usage = trace.token_usage || {};
+    const usageHeader = usage.usage_calls
+      ? `本链路 Token：输入 ${usage.prompt_tokens} · 输出 ${usage.completion_tokens} · 合计 ${usage.total_tokens} · 已记录 ${usage.usage_calls}/${usage.calls} 次模型调用${usage.missing_calls ? `（${usage.missing_calls} 次服务未返回 usage）` : ''}\n${Object.entries(usage.by_model || {}).map(([model, item]) => `模型 ${model}：输入 ${item.prompt_tokens} · 输出 ${item.completion_tokens} · 合计 ${item.total_tokens}`).join('\n')}\n\n`
+      : '本链路没有可用的 Token 用量（模型服务未返回 usage）。\n\n';
     const byId = new Map(trace.spans.map(span => [span.span_id, span]));
     function depth(span) {
       let value = 0, parent = span.parent_span_id, seen = new Set();
@@ -540,7 +548,7 @@ async function showTrace(traceId) {
       }
       return value;
     }
-    detail.textContent = trace.spans.map(span => {
+    detail.textContent = usageHeader + trace.spans.map(span => {
       const attrs = Object.entries(span.attributes || {})
         .map(([key, value]) => `  ${key}: ${value}`).join('\n');
       return `${'  '.repeat(depth(span))}${span.name}  ${span.status}  ${span.duration_ms} ms${attrs ? `\n${attrs}` : ''}`;

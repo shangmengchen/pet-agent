@@ -155,6 +155,7 @@ class SQLiteSpanExporter(SpanExporter):
             for row in rows:
                 count = self._db.execute("SELECT COUNT(*) FROM spans WHERE trace_id=?", (row["trace_id"],)).fetchone()[0]
                 attrs = json.loads(row["attributes_json"] or "{}")
+                usage = self._token_usage(row["trace_id"])
                 intent = attrs.get("route.intent", attrs.get("intent", ""))
                 if not intent:
                     routed = self._db.execute(
@@ -172,8 +173,50 @@ class SQLiteSpanExporter(SpanExporter):
                     "duration_ms": round(max(0, (row["ended_at_ns"] or row["started_at_ns"]) - row["started_at_ns"]) / 1e6, 1),
                     "status": row["status"], "span_count": count,
                     "intent": intent,
+                    "token_usage": usage,
                 })
         return results
+
+    def _token_usage(self, trace_id: str) -> dict:
+        rows = self._db.execute(
+            "SELECT name,attributes_json FROM spans WHERE trace_id=?", (trace_id,)
+        ).fetchall()
+        prompt = completion = total = calls = 0
+        usage_calls = missing_calls = 0
+        by_model: dict[str, dict[str, int]] = {}
+        for row in rows:
+            attrs = json.loads(row["attributes_json"] or "{}")
+            if row["name"] not in {"llm.complete", "llm.embed"}:
+                continue
+            calls += 1
+            if attrs.get("llm.usage_available") is False or (
+                "llm.total_tokens" not in attrs and "llm.prompt_tokens" not in attrs
+            ):
+                missing_calls += 1
+                continue
+            usage_calls += 1
+            in_tokens = int(attrs.get("llm.prompt_tokens", 0) or 0)
+            out_tokens = int(attrs.get("llm.completion_tokens", 0) or 0)
+            all_tokens = int(attrs.get("llm.total_tokens", in_tokens + out_tokens) or 0)
+            prompt += in_tokens
+            completion += out_tokens
+            total += all_tokens
+            model = str(attrs.get("model", "unknown"))
+            item = by_model.setdefault(model, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0})
+            item["prompt_tokens"] += in_tokens
+            item["completion_tokens"] += out_tokens
+            item["total_tokens"] += all_tokens
+            item["calls"] += 1
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+            "calls": calls,
+            "usage_calls": usage_calls,
+            "missing_calls": missing_calls,
+            "available": calls > 0 and missing_calls == 0,
+            "by_model": by_model,
+        }
 
     def get_trace(self, trace_id: str) -> dict | None:
         with self._lock:
@@ -183,10 +226,12 @@ class SQLiteSpanExporter(SpanExporter):
             spans = self._db.execute(
                 "SELECT * FROM spans WHERE trace_id=? ORDER BY started_at_ns, span_id", (trace_id,)
             ).fetchall()
+            token_usage = self._token_usage(trace_id)
         return {
             "trace_id": row["trace_id"], "name": row["name"], "source": row["source"],
             "status": row["status"], "attributes": json.loads(row["attributes_json"] or "{}"),
             "duration_ms": round(max(0, (row["ended_at_ns"] or row["started_at_ns"]) - row["started_at_ns"]) / 1e6, 1),
+            "token_usage": token_usage,
             "spans": [{
                 "span_id": s["span_id"], "parent_span_id": s["parent_span_id"],
                 "name": s["name"], "status": s["status"], "duration_ms": round(s["duration_ms"], 1),

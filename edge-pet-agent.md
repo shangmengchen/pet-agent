@@ -18,7 +18,7 @@
 - **Agent 工具**：支持多轮 Reactor 推理、主动 `look` 摄像头工具、独立视觉子 Agent，以及通过 stdio/SSE 加载 MCP 工具。
 - **语音输出**：支持 `print`、Piper 和 CosyVoice；播报队列会在对话期间暂停，免打扰时段丢弃播报。
 - **宠物窗口**：`--ui` 通过 PyWebView 打开 `ui/cat.html`，支持前端对话及 Agent 播报推送。
-- **链路监控**：OpenTelemetry Trace/Span 导出到 `data/traces.db`；覆盖语音/文字输入、路由、上下文检索、模型、工具、视觉、TTS 和有业务意义的后台事件。UI 可查看最近链路和嵌套步骤；默认不保存完整对话、音频或图片。
+- **链路监控**：OpenTelemetry Trace/Span 导出到 `data/traces.db`；覆盖语音/文字输入、路由、上下文检索、模型、工具、视觉、TTS 和有业务意义的后台事件。UI 可查看最近链路、嵌套步骤，以及模型服务返回的输入/输出/总 Token（含 embedding）；不提供价格估算。默认不保存完整对话、音频或图片。
 
 ## 当前开发配置
 
@@ -50,7 +50,7 @@
 
 ## 验证记录
 
-- Windows / Python 3.12 虚拟环境下，`python -m unittest discover -s tests -v`：27 项通过（含意图路由、Trace 父子关系、隐私脱敏和按需读帧）。
+- Windows / Python 3.12 虚拟环境下，`python -m unittest discover -s tests -v`：29 项通过（含意图路由、Trace 父子关系、Token 汇总、隐私脱敏和按需读帧）。
 - `compileall`、`pip check` 和 `git diff --check` 通过。
 - 已实测 Ollama 对话与 embedding、`--once` 摄像头日志、`--chat`、Piper `--say`、SenseVoice、合成语音经 VAD/KWS、YOLO 摄像头帧推理。
 - YOLO 有成功加载和推理，但当前测试画面没有猫；猫上桌事件路径使用模拟检测做过测试，真实猫场景的命中率尚未评估。

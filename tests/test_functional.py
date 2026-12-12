@@ -15,6 +15,7 @@ from core.agent import Agent, MoodState
 from core.base import Detection
 from core.knowledge import FileKnowledge
 from core.intent import IntentRouter
+from core.llm_client import LLMClient
 from core.memory import LogStore
 from core.observability import Tracing
 from core.speaker import Speaker
@@ -133,6 +134,67 @@ class CoreFunctionalTests(unittest.TestCase):
             self.assertNotIn("13812345678", summary)
             self.assertNotIn("user@example.com", summary)
             self.assertNotIn("sk-1234567890123456", summary)
+            tracing.close()
+
+    def test_chat_and_embedding_token_usage_are_aggregated_per_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracing = Tracing({"db_path": str(Path(tmp) / "traces.db")})
+            llm = LLMClient.__new__(LLMClient)
+            llm.tracing = tracing
+            llm.model = "chat-model"
+            llm.embedding_model = "embedding-model"
+            llm.max_tokens = 32
+            chat_response = SimpleNamespace(
+                usage=SimpleNamespace(prompt_tokens=7, completion_tokens=2, total_tokens=9),
+                choices=[SimpleNamespace(message=message("reply"))],
+            )
+            embedding_response = SimpleNamespace(
+                usage=SimpleNamespace(prompt_tokens=5, total_tokens=5),
+                data=[SimpleNamespace(embedding=[1.0, 0.0])],
+            )
+            llm._client = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: chat_response))
+            )
+            llm._embed_client = SimpleNamespace(
+                embeddings=SimpleNamespace(create=lambda **_: embedding_response)
+            )
+
+            with tracing.span("user.turn", attributes={"source": "test"}):
+                llm.complete([{"role": "user", "content": "hello"}])
+                llm.embed(["hello"])
+
+            trace = tracing.recent(1)[0]
+            usage = trace["token_usage"]
+            self.assertEqual(usage["prompt_tokens"], 12)
+            self.assertEqual(usage["completion_tokens"], 2)
+            self.assertEqual(usage["total_tokens"], 14)
+            self.assertEqual(usage["calls"], 2)
+            self.assertEqual(usage["usage_calls"], 2)
+            self.assertEqual(usage["missing_calls"], 0)
+            self.assertTrue(usage["available"])
+            self.assertEqual(usage["by_model"]["chat-model"]["total_tokens"], 9)
+            self.assertEqual(usage["by_model"]["embedding-model"]["total_tokens"], 5)
+            detail = tracing.get_trace(trace["trace_id"])
+            self.assertEqual(detail["token_usage"], usage)
+            tracing.close()
+
+    def test_trace_reports_missing_provider_token_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracing = Tracing({"db_path": str(Path(tmp) / "traces.db")})
+            llm = LLMClient.__new__(LLMClient)
+            llm.tracing = tracing
+            llm.model = "provider-without-usage"
+            llm.max_tokens = 32
+            llm._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                create=lambda **_: SimpleNamespace(usage=None, choices=[SimpleNamespace(message=message("reply"))])
+            )))
+            with tracing.span("user.turn", attributes={"source": "test"}):
+                llm.complete([{"role": "user", "content": "hello"}])
+            usage = tracing.recent(1)[0]["token_usage"]
+            self.assertEqual(usage["calls"], 1)
+            self.assertEqual(usage["usage_calls"], 0)
+            self.assertEqual(usage["missing_calls"], 1)
+            self.assertFalse(usage["available"])
             tracing.close()
 
     def test_pet_respond_routes_camera_only_for_visual_turns(self):
